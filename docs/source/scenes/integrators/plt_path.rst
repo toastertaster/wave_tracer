@@ -8,6 +8,8 @@ Implements UTD-based edge diffractions :cite:p:`Steinberg_wt_2025`, see :doc:`..
 
 Current implementation and provides partial support for multiple UTD diffractions across a path.
 
+The boolean ``FSD`` (default ``true``) enables free-space diffraction: with ``false`` no edge diffracts a beam, neither in a beam's interaction region nor around the intersection of a ballistic (ray-traced) beam segment.
+
 
 ---------------------------
 

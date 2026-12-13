@@ -180,7 +180,8 @@ void virtual_volume_sensor_t::integrate(const spectral_radiant_flux_beam_t& beam
                         .element = vec3u32_t{ (std::uint32_t)ix, (std::uint32_t)iy, layer },
                         .offset  = vec3_t{ 0 },
                     },
-                    S * (length * l.recp_norm));
+                    S * (length * l.recp_norm),
+                    box.min + (o + (t+tnext)/2 * d) * u::m);
             }
             t = tnext;
             if (t>=b)

@@ -12,10 +12,19 @@ The layers divide the box's z extent uniformly, or are given explicitly with the
 Layers may be separated by gaps, which are not recorded.
 
 The reading is a track-length estimate: every beam segment deposits, into each cell its central ray crosses, the beam's power times the length of the ray inside the cell, per cell volume.
+A segment that follows a free-space diffraction (``FSD`` of ``plt_path``) deposits the diffracted intensity evaluated at the midpoint of the ray's track through each cell, so that a cell's reading depends on the field in the cell only.
 No reconstruction filter is applied.
 Only forward transport (``plt_path`` with ``direction="forward"``) writes to this sensor; GPU rendering does not support it.
 Forward transport traces ``samples`` × (number of cells) paths in total.
 With the film's ``statistics`` attribute set, each cell also records the sample statistics of its reading, from which its Monte Carlo variance follows (see :doc:`../film`).
+
+Without free-space diffraction the readings are unchanged when the emitter and the cell read exchange places (reciprocity), within Monte Carlo error.
+With free-space diffraction this does not hold in general, as forward free-space diffraction is not reciprocal:
+diffraction is sampled only where a beam propagates as a cone and its central ray misses the surfaces in its interaction region, not along a beam's ballistic (ray-traced) segments, such as those of a beam whose envelope overlaps a face all the way to the face's edge;
+the diffracted beam starts at the centre of the interaction region, not on the edge;
+and the diffracted intensity, the uniform theory of diffraction's edge diffraction coefficient for an incident plane wave (distance parameter :math:`L = s\sin^2\beta_0`, spreading :math:`1/s`), scales the incident beam's power, not the irradiance incident on the edge.
+For example, with a black 90° wedge at 3 GHz, an emitter 3.2m in front of the edge and a cell 4.1m beyond it, in the edge's shadow, read 2.3 times the uniform theory of diffraction's fluence for a spherical incident wave (:math:`L = ss^\prime\sin^2\beta_0/(s+s^\prime)`), and 0.7 times it when the two exchange places;
+an emitter 6° to 11° above the wedge's face, 9m to 10m from the edge, diffracts none to 1% of that fluence into the shadow.
 
 .. code-block:: xml
 

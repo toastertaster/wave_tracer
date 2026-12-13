@@ -14,7 +14,6 @@
 #include <wt/sensor/sensor_sample.hpp>
 #include <wt/beam/beam.hpp>
 #include <wt/math/range.hpp>
-#include <wt/math/shapes/aabb.hpp>
 
 namespace wt::sensor {
 
@@ -31,9 +30,12 @@ public:
         /**
          * @param element film element
          * @param sL      the observed spectral power deposited into the element
+         * @param wp      world position of the deposit: where the segment's central ray crosses the sensor, or the
+         *                midpoint of its track through a sensor element
          */
         virtual void operator()(const sensor_element_sample_t& element,
-                                const spectral_radiant_flux_stokes_t& sL) noexcept = 0;
+                                const spectral_radiant_flux_stokes_t& sL,
+                                const pqvec3_t& wp) noexcept = 0;
 
     protected:
         ~deposit_visitor_t() noexcept = default;
@@ -64,13 +66,9 @@ public:
                            const pqrange_t<>& range,
                            deposit_visitor_t& visitor) const noexcept {
         if (const auto connection = Si(beam, range); connection)
-            visitor(connection->element, beam::integrate_beams(connection->beam, beam));
+            visitor(connection->element, beam::integrate_beams(connection->beam, beam),
+                    connection->surface ? connection->surface->wp : connection->beam.origin());
     }
-
-    /**
-     * @brief World-space bounding box of the sensor's geometry.
-     */
-    [[nodiscard]] virtual aabb_t bounds() const noexcept = 0;
     
     /**
      * @brief Total number of sensor elements (e.g., pixels), per dimension. Returns 1 for unused dimensions.
