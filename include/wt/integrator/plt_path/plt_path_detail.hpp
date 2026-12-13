@@ -487,11 +487,13 @@ inline void nee_forward(
                 data.sampler, interaction_wp, beam.k());
         if ((sensor_direct.dpd.is_discrete() || sensor_direct.dpd!=zero) && 
             sensor_direct.beam.intensity()>zero) {
+            // the diffracted field only: the incident beam's direct field reaches the sensor by the beam's own
+            // propagation (sensing)
             const auto fsd = do_fsd(
                     *data.ctx.ads,
                     beam.get_envelope(), data.prev_vert_geo,
                     sensor_direct.beam.origin(),
-                    *data.fsd_bsdf, k);
+                    *data.fsd_bsdf, k, false);
 
             const f_t f = (std::norm(fsd.first) + std::norm(fsd.second)) / 2;
             assert(m::isfinite(f) && f>=0);

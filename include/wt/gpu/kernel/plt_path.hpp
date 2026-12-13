@@ -1624,8 +1624,10 @@ WT_GPU_FN bool interact(const WT_GPU_THREAD plt_scene& scene,
     } else if (p.depth<opts.max_depth && p.fsd!=0) {
         const sensor_direct_t sd = sensor_sample_direct(scene.sensor, scene.film, interaction_wp, rnd);
         if (sd.importance>real(0)) {
+            // the diffracted field only: the incident beam's direct field reaches the sensor by the beam's own
+            // propagation (sensing)
             const real f = do_fsd(scene, geometry, k, b.envelope, p.prev_geo, sd.p,
-                                  scratch.aperture, p.aperture_size, true, status).intensity();
+                                  scratch.aperture, p.aperture_size, false, status).intensity();
             if (f!=real(0)) {
                 beam_t<P> fsd_beam = b;
                 fsd_beam.transform_region_interaction(interaction_wp, dist_to_interaction, -sd.wd, f);
