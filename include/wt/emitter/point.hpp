@@ -10,9 +10,12 @@
 #pragma once
 
 #include <string>
+#include <memory>
+#include <optional>
 
 #include <wt/spectrum/spectrum.hpp>
 #include <wt/emitter/emitter.hpp>
+#include <wt/emitter/emission_guide.hpp>
 
 #include <wt/math/common.hpp>
 #include <wt/wt_context.hpp>
@@ -21,6 +24,9 @@ namespace wt::emitter {
 
 /**
  * @brief An idealised, simple isotropic point emitter.
+ *        Its emitted directions (forward transport) are drawn uniformly over the sphere, or, when guided, from an
+ *        `emission_guide_t`; the emitted beam is divided by the density of its direction, so that estimates are
+ *        unbiased wherever that density is positive. The radiant intensity is isotropic either way.
  */
 class point_t final : public emitter_t {
 private:
@@ -31,6 +37,9 @@ private:
 
     // scales the radiant intensity spectrum
     f_t intensity_scale = 1;
+
+    // the distribution of emitted directions, if guided (otherwise uniform)
+    std::shared_ptr<const emission_guide_t> guide;
 
 public:
     point_t(std::string id, 
@@ -67,6 +76,19 @@ public:
      *        and must not be rendering.
      */
     inline void set_intensity_scale(f_t scale) noexcept { intensity_scale = m::max<f_t>(0, scale); }
+
+    /**
+     * @brief The distribution of emitted directions, if guided; null if they are uniform.
+     */
+    [[nodiscard]] inline const emission_guide_t* get_emission_guide() const noexcept { return guide.get(); }
+    [[nodiscard]] inline bool is_guided() const noexcept { return !!guide; }
+    /**
+     * @brief Sets the distribution of emitted directions (none: uniform). Its scene must then be told
+     *        (`scene_t::emitters_changed()`), and must not be rendering.
+     */
+    inline void set_emission_guide(std::optional<emission_guide_t> g) {
+        guide = g ? std::make_shared<const emission_guide_t>(std::move(*g)) : nullptr;
+    }
 
     [[nodiscard]] inline spectral_radiant_intensity_t spectral_radiant_intensity(const wavenumber_t k) const noexcept {
         return intensity_scale * spectrum->f(k) * spectral_radiant_intensity_t::unit;
@@ -182,6 +204,8 @@ public:
             const pqvec3_t& p,
             const dir3_t& dir, 
             const intersection_surface_t* surface=nullptr) const noexcept override {
+        if (guide)
+            return solid_angle_density_t{ guide->pdf(vec3_t{ dir }) / u::ang::sr };
         return solid_angle_density_t{ sampler::sampler_t::uniform_sphere_pdf() / u::ang::sr };
     }
 

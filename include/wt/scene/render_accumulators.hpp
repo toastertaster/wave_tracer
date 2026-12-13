@@ -69,8 +69,8 @@ struct render_accumulators_opts_t {
  *        wavelength k increments trace the same paths as one render (up to the order in which the GPU adds
  *        them up); `reset()` restarts at sample 0. GPU renders do not record film statistics.
  *
- *        The scene's emitters may change between renders (e.g. `emitter::point_t::set_position()`, followed by
- *        `scene_t::emitters_changed()`): call `emitters_changed()` before rendering again, keeping the samples
+ *        The scene's emitters may change between renders (e.g. `emitter::point_t::set_position()` or
+ *        `emitter::point_t::set_emission_guide()`, followed by `scene_t::emitters_changed()`): call `emitters_changed()` before rendering again, keeping the samples
  *        accumulated so far or resetting them. The scene's geometry and acceleration structure are unaffected.
  *
  *        Not thread safe; the scene, its ADS and the context must outlive the accumulators, and must not be

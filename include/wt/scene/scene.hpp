@@ -91,8 +91,8 @@ public:
 
     /**
      * @brief Updates what the scene derives from its emitters (each sensor's emitter and spectral sampling
-     *        distributions), after emitters changed in place, e.g. `emitter::point_t::set_position()` or
-     *        `emitter::point_t::set_intensity_scale()`. The geometry and its acceleration structure are not
+     *        distributions), after emitters changed in place, e.g. `emitter::point_t::set_position()`,
+     *        `emitter::point_t::set_intensity_scale()` or `emitter::point_t::set_emission_guide()`. The geometry and its acceleration structure are not
      *        rebuilt: emitters that are not part of the geometry may change (point, spot and directional emitters),
      *        area emitters' shapes may not. Not thread safe: the scene must not be rendering.
      */

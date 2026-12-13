@@ -22,6 +22,7 @@
 #include <wt/scene/render_accumulators.hpp>
 #include <wt/scene/scene.hpp>
 #include <wt/gpu/renderer.hpp>
+#include <wt/emitter/point.hpp>
 #include <wt/util/thread_pool/tpool.hpp>
 
 #include <wt/util/logger/logger.hpp>
@@ -754,6 +755,10 @@ scene::render_result_t scene_renderer_t::render_gpu(
         if (film->records_path_tags())
             throw gpu::gpu_error_t(std::format(
                 "GPU rendering does not record path tags; sensor <{}> records them", s->get_id()));
+        for (const auto& e : scene->emitters())
+            if (const auto* point = dynamic_cast<const emitter::point_t*>(e.get()); point && point->is_guided())
+                throw gpu::gpu_error_t(std::format(
+                    "GPU rendering does not support guided emission; point emitter <{}> is guided", e->get_id()));
         if (samples_per_element==0) continue;
 
         // compiles the scene before uploading anything: unsupported scenes fail without an upload
