@@ -113,7 +113,7 @@ public:
         }
 
         const auto xrange = pwld.range() & range;
-        const auto bins = m::max(1ul, std::size_t(xrange.length() / dx)) + 1;
+        const auto bins = m::max(std::size_t{1}, std::size_t(xrange.length() / dx)) + 1;
 
         std::vector<f_t> ys;
         ys.resize(bins);
@@ -267,7 +267,7 @@ public:
         const auto& b = ys[idx+1];
 
         if (a==b)
-            return vec2_t{ (idx+f)*dx,a };
+            return vec2_t{ xrange.min + (idx+f)*dx,a };
 
         const auto m = m::mix(m::sqr(a), m::sqr(b), f);
         const auto d = m::sqrt(m);

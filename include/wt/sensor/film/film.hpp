@@ -295,6 +295,15 @@ public:
     }
 
     [[nodiscard]] inline auto dimensions() const noexcept { return size; }
+
+    /**
+     * @brief Radius, in film elements, of the Gaussian footprint splatted for beam reconstruction.
+     */
+    [[nodiscard]] inline auto reconstruction_filter_radius() const noexcept { return rf_radius; }
+    /**
+     * @brief Standard deviation, in film elements, of the Gaussian footprint splatted for beam reconstruction.
+     */
+    [[nodiscard]] inline auto reconstruction_filter_stddev() const noexcept { return rfilter.std_dev(); }
     
     [[nodiscard]] inline const auto aspect_ratio() const noexcept requires (Dims==2) {
         return f_t(size.x)/f_t(size.y);
@@ -315,11 +324,12 @@ private:
         temp.resize(Dims*W);
         weights.clear();
 
-        // integrate rfilter over pixel footprint
+        // integrate rfilter, centred on the sample (at offset o from its element's centre), over each element's
+        // footprint: element x spans [x-o-.5, x-o+.5] about the sample
 
         for (auto d=0ul;d<Dims;++d)
         for (auto x=-r;x<=r;++x) {
-            temp[x+r + d*W] = rfilter.integrate(range_t{ x+o[d]-f_t(.5), x+o[d]+f_t(.5) });
+            temp[x+r + d*W] = rfilter.integrate(range_t{ x-o[d]-f_t(.5), x-o[d]+f_t(.5) });
             assert(temp[x+r + d*W]>=0);
         }
 

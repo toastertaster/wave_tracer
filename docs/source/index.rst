@@ -37,6 +37,8 @@ Support for additional features, emitter, sensor and interaction models will be 
    scenes/scene
    ads/ads
    cli
+   gpu/gpu
+   remote_sensing/remote_sensing
    units
    theory
    bib
