@@ -307,13 +307,15 @@ inline f_t MIS(const Quantity auto& pd1, const Quantity auto& pd2) noexcept {
     return (f_t)(pd1*pd1 / (pd1*pd1 + pd2*pd2));
 }
 
-// UTD FSD
+// UTD FSD: the (soft and hard) amplitudes reaching dst from the source of cone_from_src through the aperture's edges,
+// plus, with direct, the direct path if dst is in the cone
 inline auto do_fsd(const ads::ads_t& ads,
                    const elliptic_cone_t& cone_from_src,
                    const vertex_geo_variant_t& src_geo,
                    const pqvec3_t& dst,
                    const free_space_diffraction_t& fsd_bsdf,
-                   const Wavenumber auto& k) noexcept {
+                   const Wavenumber auto& k,
+                   const bool direct = true) noexcept {
     const auto& src = cone_from_src.o();
     const auto dst_geo = vertex_geo_variant_t{ dst };
 
@@ -332,7 +334,7 @@ inline auto do_fsd(const ads::ads_t& ads,
         th += phase * f.utd.Dh;
     }
 
-    if (cone_from_src.contains(dst)) {
+    if (direct && cone_from_src.contains(dst)) {
         if (!shadow(ads, src_geo, dst_geo)) {
             // direct path
             const auto d = m::length(dst - src);
@@ -527,7 +529,9 @@ struct pending_fsd_t {
                                        const pqvec3_t& dst,
                                        const wavenumber_t k) const noexcept {
         // TODO: polarization
-        const auto fsd = do_fsd(ads, prev_cone, prev_geo, dst, *fsd_bsdf, k);
+        // diffraction pending from a sampled scattering (base) propagates along the scattered beam: the edges' field
+        // only, without the incident beam's direct field
+        const auto fsd = do_fsd(ads, prev_cone, prev_geo, dst, *fsd_bsdf, k, !base);
         const auto f = (std::norm(fsd.first) + std::norm(fsd.second)) / 2;
         assert(m::isfinite(f) && f>=0);
         return f;

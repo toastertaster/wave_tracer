@@ -864,13 +864,14 @@ struct fsd_amplitudes_t {
 /**
  * @brief `do_fsd` of plt_path_detail.hpp: the (soft and hard) amplitudes
  *        reaching `dst` from the source of `cone_from_src` through the
- *        aperture's edges, plus the direct path if `dst` is in the cone.
+ *        aperture's edges, plus, with `direct`, the direct path if `dst` is
+ *        in the cone.
  */
 template <typename Geometry>
 WT_GPU_FN fsd_amplitudes_t do_fsd(const WT_GPU_THREAD plt_scene& scene, const WT_GPU_THREAD Geometry& geometry,
                                   real k, const WT_GPU_THREAD cone& cone_from_src, vertex_geo src_geo, vec3 dst,
                                   const WT_GPU_GLOBAL aperture_entry* aperture, u32 aperture_size,
-                                  WT_GPU_THREAD u32& status) {
+                                  bool direct, WT_GPU_THREAD u32& status) {
     const vec3 src = cone_from_src.r.o;
     const vertex_geo dst_geo = { dst, geo_point, 0 };
 
@@ -905,7 +906,7 @@ WT_GPU_FN fsd_amplitudes_t do_fsd(const WT_GPU_THREAD plt_scene& scene, const WT
         ret.th = ret.th + phase*f.Dh;
     }
 
-    if (cone_contains(cone_from_src, dst)) {
+    if (direct && cone_contains(cone_from_src, dst)) {
         if (!shadowed(scene, geometry, src_geo, dst_geo, status)) {
             // direct path
             const complex phase = expi(-(length(dst - src)*k));
@@ -1528,15 +1529,17 @@ WT_GPU_FN bool interact(const WT_GPU_THREAD plt_scene& scene,
 
     //
     // evaluate fsd from previous interaction (take_pending_fsd, apply_pending_fsd), at the start of the next
-    // interaction region: the beam that continues the path.
+    // interaction region: the beam that continues the path. The diffraction pending from a sampled scattering
+    // adds no direct path.
 
     const bool pending_fsd = p.fsd!=0;
     const cone prev_cone = p.prev_beam.envelope;
     // the power of the beam that propagates without the diffraction, and of the beam the diffraction intensity scales
     real pending_base_s0 = 0, pending_diffracted_s0 = 0;
     if (pending_fsd) {
+        const bool direct = p.sampled_fsd!=0;
         const real f = do_fsd(scene, geometry, k, prev_cone, p.prev_geo, interaction_wp,
-                              scratch.aperture, p.aperture_size, status).intensity();
+                              scratch.aperture, p.aperture_size, direct, status).intensity();
         p.fsd = 0;
 
         if (p.sampled_fsd!=0) {
@@ -1579,8 +1582,9 @@ WT_GPU_FN bool interact(const WT_GPU_THREAD plt_scene& scene,
             if (!pending_fsd)
                 sensed_s0 = b.S.s0;
             else {
+                const bool direct = p.sampled_fsd!=0;
                 const real f = do_fsd(scene, geometry, k, prev_cone, p.prev_geo, sensed.p,
-                                      scratch.aperture, p.aperture_size, status).intensity();
+                                      scratch.aperture, p.aperture_size, direct, status).intensity();
                 sensed_s0 = pending_base_s0 + pending_diffracted_s0 * f;
             }
         }
@@ -1621,7 +1625,7 @@ WT_GPU_FN bool interact(const WT_GPU_THREAD plt_scene& scene,
         const sensor_direct_t sd = sensor_sample_direct(scene.sensor, scene.film, interaction_wp, rnd);
         if (sd.importance>real(0)) {
             const real f = do_fsd(scene, geometry, k, b.envelope, p.prev_geo, sd.p,
-                                  scratch.aperture, p.aperture_size, status).intensity();
+                                  scratch.aperture, p.aperture_size, true, status).intensity();
             if (f!=real(0)) {
                 beam_t<P> fsd_beam = b;
                 fsd_beam.transform_region_interaction(interaction_wp, dist_to_interaction, -sd.wd, f);
