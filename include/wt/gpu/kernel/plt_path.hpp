@@ -22,8 +22,9 @@
  * `traverse` of wt/integrator/traversal.hpp), the recursion unrolled into
  * steps. Beams propagate ballistically and diffusively, diffract at edges
  * (free-space diffraction), and reflect and refract at specular and diffuse
- * surfaces. Forward transport sources beams at point emitters and splats
- * where they cross a virtual plane sensor; backward transport sources beams
+ * surfaces. Forward transport sources beams at emitters and splats where
+ * they cross a virtual plane sensor, or into the cells of a virtual volume
+ * sensor they cross (also as they leave the scene); backward transport sources beams
  * at a virtual plane, perspective or telescope sensor and connects diffuse surfaces to
  * point emitters (next-event estimation). The host refuses other scenes
  * (src/gpu/renderer.cpp).
@@ -309,6 +310,135 @@ WT_GPU_FN sensor_hit_t virtual_plane_hit(const WT_GPU_THREAD sensor_desc& s,
     const vec2 offset = efp - vec2{ real(ex), real(ey) } - vec2{ real(.5), real(.5) };
 
     return { p, ex, ey, offset, true };
+}
+
+/** @brief `intersect::intersect_ray_aabb`: the distances along `r` within the box [lo,hi], within `rng`. */
+WT_GPU_FN range ray_box_range(ray r, vec3 lo, vec3 hi, range rng) {
+    range ret = rng;
+    for (int a=0; a<3; ++a) {
+        const real o = r.o[a], d = r.d[a];
+        if (d==real(0)) {
+            // parallel to the slab: inside or not, avoiding NaNs
+            if (!(o>=lo[a] && o<=hi[a]))
+                return { inf(), -inf() };
+            continue;
+        }
+        const real recp_d = real(1)/d;
+        real t0 = (lo[a] - o)*recp_d, t1 = (hi[a] - o)*recp_d;
+        if (t0>t1) { const real t = t0; t0 = t1; t1 = t; }
+        ret.min = max(ret.min, t0);
+        ret.max = min(ret.max, t1);
+    }
+    return ret;
+}
+
+/**
+ * @brief `virtual_volume_sensor_t::integrate`: visits the cells of a virtual
+ *        volume sensor that the ray `r` (a beam's central ray) crosses within
+ *        `rng` (distance from the ray's origin), by a 2D DDA in x and y per
+ *        layer: `deposit(element, weight, wp)`, with the film element of the
+ *        cell, the length of the ray inside the cell times the layer's
+ *        `recp_norm` (1/m²), and the midpoint of the ray's track through the
+ *        cell (where diffraction pending from the previous interaction is
+ *        evaluated).
+ */
+template <typename Deposit>
+WT_GPU_FN void volume_deposits(const WT_GPU_THREAD sensor_desc& s, const WT_GPU_THREAD film_desc& film,
+                               const WT_GPU_GLOBAL volume_layer* layers, ray r, range rng,
+                               WT_GPU_THREAD Deposit& deposit) {
+    // clip the segment to the box
+    const range clipped = ray_box_range(r, s.box_min, s.box_max, rng);
+    if (!(clipped.max>clipped.min) || !isfinite(clipped.max))
+        return;
+
+    // in metres, relative to the box's corner
+    const vec3 o = r.o - s.box_min;
+    const vec3 d = r.d;
+    const real t0 = clipped.min, t1 = clipped.max;
+
+    const i32 nx = i32(film.width), ny = i32(film.height);
+    const vec2 ext = s.cell_extent, recp_ext = s.recp_cell_extent;
+
+    // 2D DDA (Amanatides–Woo) in x and y, per layer
+    const i32 step_x = d.x>real(0) ? 1 : -1;
+    const i32 step_y = d.y>real(0) ? 1 : -1;
+    const real recp_dx = d.x!=real(0) ? real(1)/d.x : inf();
+    const real recp_dy = d.y!=real(0) ? real(1)/d.y : inf();
+    const real tdelta_x = d.x!=real(0) ? abs(ext.x*recp_dx) : inf();
+    const real tdelta_y = d.y!=real(0) ? abs(ext.y*recp_dy) : inf();
+
+    for (u32 layer=0; layer<film.depth; ++layer) {
+        const volume_layer l = layers[layer];
+
+        // parametric range of the ray inside the layer's slab
+        real a = t0, b = t1;
+        if (d.z!=real(0)) {
+            real za = (l.z0 - o.z) / d.z;
+            real zb = (l.z1 - o.z) / d.z;
+            if (za>zb) { const real t = za; za = zb; zb = t; }
+            a = max(a, za);
+            b = min(b, zb);
+        } else if (o.z<l.z0 || o.z>l.z1) {
+            continue;
+        }
+        if (!(b>a))
+            continue;
+
+        // starting cell
+        const vec3 p = o + a*d;
+        i32 ix = i32(clamp(floor(p.x*recp_ext.x), real(0), real(nx-1)));
+        i32 iy = i32(clamp(floor(p.y*recp_ext.y), real(0), real(ny-1)));
+
+        // ray parameters of the next cell boundaries in x and y
+        real tmax_x = d.x!=real(0) ? (real(ix + (step_x>0 ? 1 : 0))*ext.x - o.x) * recp_dx : inf();
+        real tmax_y = d.y!=real(0) ? (real(iy + (step_y>0 ? 1 : 0))*ext.y - o.y) * recp_dy : inf();
+
+        const u32 layer_first = layer*u32(nx)*u32(ny);
+        real t = a;
+        while (t<b) {
+            const real tnext = min(b, min(tmax_x, tmax_y));
+            const real length = tnext - t;
+            if (length>real(0))
+                deposit(layer_first + u32(iy)*u32(nx) + u32(ix), length*l.recp_norm,
+                        s.box_min + (o + ((t+tnext)/2)*d));
+            t = tnext;
+            if (t>=b)
+                break;
+
+            if (tmax_x<tmax_y) {
+                ix += step_x;
+                tmax_x += tdelta_x;
+            } else {
+                iy += step_y;
+                tmax_y += tdelta_y;
+            }
+            if (ix<0 || ix>=nx || iy<0 || iy>=ny)
+                break;
+        }
+    }
+}
+
+/**
+ * @brief `film_t::splat_direct` without a reconstruction filter (of a virtual
+ *        volume sensor): adds `observed` (Stokes parameters, or the intensity),
+ *        weighted by the sensor's response, to film element `element`.
+ */
+template <typename Film, typename Observed>
+WT_GPU_FN void splat_element(const WT_GPU_THREAD film_desc& film, film_response response, WT_GPU_THREAD Film& sink,
+                             u32 element, Observed observed) {
+    const stokes watts = as_stokes(observed);
+    const u32 n = film.polarimetric!=0 ? 4 : 1;
+    for (u32 c=0; c<film.components; ++c) {
+        const stokes val = watts * response.c[c];
+        // avoid NaNs, infs and negatives
+        const bool finite = isfinite(val.s0) && (n==1 || (isfinite(val.s1) && isfinite(val.s2) && isfinite(val.s3)));
+        if (!(val.s0>real(0)) || !finite)
+            continue;
+        const real v[4] = { val.s0, val.s1, val.s2, val.s3 };
+        const u32 idx = element*film.components + c;
+        for (u32 i=0; i<n; ++i)
+            sink.add(idx*n + i, v[i]);
+    }
 }
 
 struct bsdf_sample_t {
@@ -1059,6 +1189,13 @@ struct alignas(16) path_state_t {
         if (splats++>=skip)
             compute_kernel::splat(desc, response, film, ex, ey, offset, watts);
     }
+    /** @brief Splats a deposit into a film element without a reconstruction filter (forward transport, a virtual volume), unless an earlier attempt made it. */
+    template <typename Film>
+    WT_GPU_FN void splat_element(const WT_GPU_THREAD film_desc& desc, film_response response, WT_GPU_THREAD Film& film,
+                                 u32 element, real watts) {
+        if (splats++>=skip)
+            compute_kernel::splat_element(desc, response, film, element, watts);
+    }
 };
 
 /** @brief A sampled sensor beam's sensor element offset, and sampling densities (`sensor_sample_t`). */
@@ -1206,7 +1343,7 @@ WT_GPU_FN path_state_t<P> start_path(const WT_GPU_THREAD plt_scene& scene, rng r
     const u32 ei = sample_emitter(scene, rnd.r());
     p.spectral = spectral!=choose_spectral ? spectral :
         table + ei*scene.samples_per_emitter +
-        spectral_sample_for_path(path, scene.samples_per_emitter, u64(scene.film.width)*scene.film.height);
+        spectral_sample_for_path(path, scene.samples_per_emitter, scene.film.elements());
     p.prev_dpd = 0;
 
     if (scene.params.backward!=0) {
@@ -1448,12 +1585,79 @@ WT_GPU_FN u32 hit_surface(const WT_GPU_THREAD plt_scene& scene, u32 spectral, co
 }
 
 /**
+ * @brief Free-space diffraction pending from the previous interaction (see
+ *        `interact`), as forward sensing deposits it: the power of the beam
+ *        that propagates without the diffraction (`base_s0`), and of the beam
+ *        that the diffraction intensity, evaluated at each deposit's position,
+ *        scales (`diffracted_s0`).
+ */
+struct pending_fsd_t {
+    bool active;
+    bool direct;            // the diffraction adds the incident beam's direct path (`do_fsd`)
+    cone prev_cone;
+    real base_s0, diffracted_s0;
+};
+
+/**
+ * @brief `sensing` of plt_path_detail.hpp (forward transport): integrates the
+ *        segment of the path's beam up to `region_end` (distance from
+ *        `origin_wp`; infinite for a beam that leaves the scene) over the
+ *        virtual sensor: a virtual plane, where the beam's central ray crosses
+ *        it; a virtual volume, each cell its central ray crosses. Diffraction
+ *        pending from the previous interaction deposits its intensity at each
+ *        deposit's position (before this interaction's aperture replaces the
+ *        previous one).
+ */
+template <bool P, typename Geometry, typename Film>
+WT_GPU_FN void sense_forward(const WT_GPU_THREAD plt_scene& scene,
+                             const WT_GPU_THREAD Geometry& geometry,
+                             WT_GPU_THREAD Film& film,
+                             const WT_GPU_THREAD path_scratch& scratch,
+                             WT_GPU_THREAD path_state_t<P>& p,
+                             const WT_GPU_THREAD spectral_sample& spec,
+                             vec3 origin_wp, real region_end,
+                             const WT_GPU_THREAD pending_fsd_t& pending,
+                             WT_GPU_THREAD u32& status) {
+    const real max_distance = region_end - max(real(0), dot(p.b.dir(), origin_wp - p.b.origin()));
+    const real s0 = p.b.S.s0;
+
+    // the power deposited at world position `wp`
+    const auto power_at = [&](vec3 wp) -> real {
+        if (!pending.active)
+            return s0;
+        const real f = do_fsd(scene, geometry, spec.k, pending.prev_cone, p.prev_geo, wp,
+                              scratch.aperture, p.aperture_size, pending.direct, status).intensity();
+        return pending.base_s0 + pending.diffracted_s0 * f;
+    };
+
+    if (scene.sensor.type==sensor_virtual_volume) {
+        auto deposit = [&](u32 element, real weight, vec3 wp) {
+            const real power = power_at(wp);
+            if (power>real(0))
+                p.splat_element(scene.film, spec.response, film, element, power * weight * p.flux);
+        };
+        volume_deposits(scene.sensor, scene.film, scene.volume_layers, p.b.envelope.r,
+                        range{ 0, max_distance }, deposit);
+        return;
+    }
+
+    const sensor_hit_t sensed = virtual_plane_hit(scene.sensor, p.b, range{ 0, max_distance });
+    if (sensed.hit) {
+        const real power = power_at(sensed.p);
+        if (power>real(0))
+            p.splat(scene.film, spec.response, film, sensed.ex, sensed.ey, sensed.offset,
+                    power * p.flux * scene.sensor.importance);
+    }
+}
+
+/**
  * @brief A path step's first part, its BVH queries: traces the beam to its
  *        next interaction (into `tr`), and finds the triangles around a
  *        ballistic intersection, whose edges may diffract the beam (into the
  *        scratch memory). Returns whether the path goes on (it found an
- *        interaction); adds status flags to `status`. `interact` continues the
- *        step.
+ *        interaction, or, forward, the beam left the scene: `interact` senses
+ *        it, `tr.hit` false); adds status flags to `status`. `interact`
+ *        continues the step.
  */
 template <bool P, typename Geometry>
 WT_GPU_FN bool trace_step(const WT_GPU_THREAD plt_scene& scene,
@@ -1477,8 +1681,11 @@ WT_GPU_FN bool trace_step(const WT_GPU_THREAD plt_scene& scene,
     cone envelope = b.envelope;
     envelope.r.o = offseted_ray_origin(scene, p.prev_geo, envelope.r);
     tr = traverse(geometry, envelope, two_pi/scene.spectra[p.spectral].k, ray_trace, scratch, status);
-    if ((status & status_scratch_overflow) || !tr.hit)
+    if (status & status_scratch_overflow)
         return false;
+    // a beam that leaves the scene ends its path; forward transport still senses it (`interact`)
+    if (!tr.hit)
+        return opts.backward==0;
 
     // the triangles around a ballistic intersection, for free-space diffraction (diffusive traversals found theirs)
     if (tr.ballistic && !b.is_ray() && !ray_trace && opts.fsd!=0) {
@@ -1522,6 +1729,8 @@ WT_GPU_FN bool interact(const WT_GPU_THREAD plt_scene& scene,
     WT_GPU_THREAD beam_t<P>& b = p.b;
     WT_GPU_THREAD rng& rnd = p.rnd;
 
+    // forward transport: the beam left the scene (`trace_step`)
+    const bool escaped = !tr.hit;
     const real dist_to_interaction = tr.dist;
     const bool is_ballistic = tr.ballistic || b.is_ray();
     const vec3 origin_wp = tr.origin;
@@ -1532,26 +1741,35 @@ WT_GPU_FN bool interact(const WT_GPU_THREAD plt_scene& scene,
     // interaction region: the beam that continues the path. The diffraction pending from a sampled scattering
     // adds no direct path.
 
-    const bool pending_fsd = p.fsd!=0;
-    const cone prev_cone = p.prev_beam.envelope;
-    // the power of the beam that propagates without the diffraction, and of the beam the diffraction intensity scales
-    real pending_base_s0 = 0, pending_diffracted_s0 = 0;
-    if (pending_fsd) {
-        const bool direct = p.sampled_fsd!=0;
-        const real f = do_fsd(scene, geometry, k, prev_cone, p.prev_geo, interaction_wp,
-                              scratch.aperture, p.aperture_size, direct, status).intensity();
+    pending_fsd_t pending = { p.fsd!=0, p.sampled_fsd!=0, p.prev_beam.envelope, 0, 0 };
+    if (pending.active) {
         p.fsd = 0;
-
         if (p.sampled_fsd!=0) {
-            pending_diffracted_s0 = b.S.s0;
-            b.scale(f);
+            pending.diffracted_s0 = b.S.s0;
         } else {
-            pending_base_s0 = b.S.s0;
-            p.prev_beam.transform_region_interaction(origin_wp, length(origin_wp-prev_cone.r.o), b.dir(), real(1));
-            pending_diffracted_s0 = p.prev_beam.S.s0;
-            p.prev_beam.scale(f);
-            b.add(p.prev_beam, backward);
+            pending.base_s0 = b.S.s0;
+            p.prev_beam.transform_region_interaction(origin_wp, length(origin_wp-pending.prev_cone.r.o), b.dir(),
+                                                     real(1));
+            pending.diffracted_s0 = p.prev_beam.S.s0;
         }
+
+        if (!escaped) {
+            const real f = do_fsd(scene, geometry, k, pending.prev_cone, p.prev_geo, interaction_wp,
+                                  scratch.aperture, p.aperture_size, pending.direct, status).intensity();
+            if (p.sampled_fsd!=0) {
+                b.scale(f);
+            } else {
+                p.prev_beam.scale(f);
+                b.add(p.prev_beam, backward);
+            }
+        }
+    }
+
+    // sensing_escaped: the beam's remaining propagation, to infinity
+    if (escaped) {
+        if (!backward)
+            sense_forward(scene, geometry, film, scratch, p, spec, origin_wp, inf(), pending, status);
+        return false;
     }
 
     //
@@ -1569,26 +1787,11 @@ WT_GPU_FN bool interact(const WT_GPU_THREAD plt_scene& scene,
     // distance to interaction region end, or triangle intersection
     const real interaction_region_end = has_surface ? primary.dist : dist_to_interaction;
 
-    // sensing (forward: connection to the virtual sensor), up to the interaction: where the segment crosses the
-    // sensor, and the power it deposits there; diffraction pending from the previous interaction deposits its
-    // intensity at the crossing (evaluated here, before this interaction's aperture replaces the previous one)
-    sensor_hit_t sensed = { { 0,0,0 }, 0, 0, { 0,0 }, false };
-    real sensed_s0 = 0;
-    if (!backward) {
-        const real max_distance = interaction_region_end -
-                                  max(real(0), dot(b.dir(), origin_wp - b.origin()));
-        sensed = virtual_plane_hit(scene.sensor, b, range{ 0, max_distance });
-        if (sensed.hit) {
-            if (!pending_fsd)
-                sensed_s0 = b.S.s0;
-            else {
-                const bool direct = p.sampled_fsd!=0;
-                const real f = do_fsd(scene, geometry, k, prev_cone, p.prev_geo, sensed.p,
-                                      scratch.aperture, p.aperture_size, direct, status).intensity();
-                sensed_s0 = pending_base_s0 + pending_diffracted_s0 * f;
-            }
-        }
-    }
+    // sensing (forward: connection to the virtual sensor), up to the interaction; diffraction pending from the
+    // previous interaction deposits its intensity at each deposit's position (evaluated here, before this
+    // interaction's aperture replaces the previous one)
+    if (!backward)
+        sense_forward(scene, geometry, film, scratch, p, spec, origin_wp, interaction_region_end, pending, status);
 
     // the surface intersection, its material, and its emitter
     surface s;
@@ -1643,13 +1846,6 @@ WT_GPU_FN bool interact(const WT_GPU_THREAD plt_scene& scene,
 
     if (backward && surface_emitter!=no_emitter)
         p.L += emission_hit(scene, p.spectral, surface_emitter, p.prev_dpd, b, s);
-
-    //
-    // sensing (forward: connection to the virtual sensor), up to the interaction
-
-    if (sensed.hit && sensed_s0>real(0))
-        p.splat(scene.film, spec.response, film, sensed.ex, sensed.ey, sensed.offset,
-                sensed_s0 * p.flux * scene.sensor.importance);
 
     // the path ends after max_depth vertices: a further interaction contributes nothing
     if (p.depth>=opts.max_depth)

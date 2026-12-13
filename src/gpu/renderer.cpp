@@ -53,6 +53,7 @@
 #include <wt/spectrum/colourspace/RGB/RGB_to_spectral.hpp>
 #include <wt/sensor/sensor/perspective.hpp>
 #include <wt/sensor/sensor/virtual_plane_sensor.hpp>
+#include <wt/sensor/sensor/virtual_volume_sensor.hpp>
 #include <wt/sensor/film/film_storage.hpp>
 #include <wt/sampler/sampler.hpp>
 #include <wt/scene/element/attributes.hpp>
@@ -817,7 +818,8 @@ void compile_film(const sensor::film_t<Dims, polarimetric>& film, plt_scene_t& o
     const auto components = film.pixel_layout().components;
     if (components>4)
         throw gpu_error_t("GPU rendering supports films of up to 4 components");
-    if (std::uint64_t(size.x)*size.y*components*(polarimetric ? 4 : 1) > std::uint64_t(1)<<32)
+    const std::uint32_t depth = Dims>=3 ? std::uint32_t(size[2]) : 1u;
+    if (std::uint64_t(size.x)*size.y*depth*components*(polarimetric ? 4 : 1) > std::uint64_t(1)<<32)
         throw gpu_error_t("GPU rendering supports films of up to 2^32 values");
     if (film.reconstruction_filter_radius()>compute_kernel::max_rf_radius)
         throw gpu_error_t(std::format(
@@ -827,6 +829,7 @@ void compile_film(const sensor::film_t<Dims, polarimetric>& film, plt_scene_t& o
     auto& fd = out.film;
     fd.width = size.x;
     fd.height = size.y;
+    fd.depth = depth;
     fd.components = components;
     fd.polarimetric = polarimetric ? 1 : 0;
     fd.rf_radius = compute_kernel::i32(film.reconstruction_filter_radius());
@@ -1066,6 +1069,38 @@ sensor_spectral_t compile_sensor(const sensor::sensor_t& sensor, const compute_k
                  [plane](wavenumber_t k) { return plane->sourcing_geometry(k); } };
     }
 
+    if (const auto* volume = dynamic_cast<const sensor::virtual_volume_sensor_t*>(&sensor); volume) {
+        // virtual_volume_sensor_t::integrate (forward plt_path only, as on the CPU)
+        if (params.sensor_paths())
+            throw gpu_error_t(std::format(
+                "GPU rendering supports virtual_volume sensors only with forward plt_path; sensor <{}>",
+                sensor.get_id()));
+        s.type = compute_kernel::sensor_virtual_volume;
+        const auto& box = volume->box_bounds();
+        s.box_min = to_kernel(box.min);
+        s.box_max = to_kernel(box.max);
+        const auto cell_extent = u::to_m(volume->cell_extent());
+        s.cell_extent = { real(cell_extent.x), real(cell_extent.y) };
+        s.recp_cell_extent = { real(1/cell_extent.x), real(1/cell_extent.y) };
+        compile_film(volume->film(), out);
+
+        // the layers (virtual_volume_sensor_t::layer_t): z relative to the box, and 1 / (elements × cell volume)
+        const auto elements = f_t(out.film.width) * f_t(out.film.height) * f_t(out.film.depth);
+        const auto zmin = u::to_m(box.min.z);
+        out.volume_layers.clear();
+        for (const auto& r : volume->layer_bounds()) {
+            const auto z0 = u::to_m(r.min) - zmin;
+            const auto z1 = u::to_m(r.max) - zmin;
+            const auto cell_volume = cell_extent.x * cell_extent.y * (z1-z0);
+            out.volume_layers.push_back({ real(z0), real(z1), real(f_t(1) / (elements * cell_volume)) });
+        }
+        if (out.volume_layers.size()!=out.film.depth)
+            throw std::logic_error("a virtual_volume sensor's layers do not match its film's depth");
+
+        return { volume->film().response(), volume->film().pixel_layout().components,
+                 [volume](wavenumber_t k) { return volume->sourcing_geometry(k); } };
+    }
+
     // perspective_t::sample, sample_direct and the densities; forward plt_path cannot reach a point sensor
     const auto perspective = [&]<bool polarimetric>(const sensor::perspective_t<polarimetric>& perspective) {
         if (!params.sensor_paths())
@@ -1093,7 +1128,7 @@ sensor_spectral_t compile_sensor(const sensor::sensor_t& sensor, const compute_k
         return perspective(*p);
 
     throw gpu_error_t(std::format(
-        "GPU rendering supports only virtual_plane and perspective sensors so far; "
+        "GPU rendering supports only virtual_plane, virtual_volume and perspective sensors so far; "
         "sensor <{}> is a '{}'", sensor.get_id(), type_of(sensor)));
 }
 
@@ -1317,7 +1352,7 @@ void renderer_t::create(const scene_t& scene, const sensor::sensor_t& sensor, co
                                                   std::move(bsdfs), std::move(textures));
     compiled.samples_per_emitter = spectra->samples_per_emitter();
 
-    paths_per_spe = std::uint64_t(compiled.film.width) * compiled.film.height;
+    paths_per_spe = compiled.film.elements();
     film_elements = std::size_t(paths_per_spe) * compiled.film.components;
     polarimetric = compiled.film.polarimetric!=0;
 
@@ -1415,7 +1450,7 @@ void film_accumulators_t::write(sensor::film_storage_handle_t& film) const {
         if (!storage ||
             storage->pixel_layout().components*std::size_t(m::prod(storage->dimensions())) *
                 storage->values_per_component!=values.size())
-            throw gpu_error_t("GPU rendering expected the sensor's 2D film");
+            throw gpu_error_t("GPU rendering expected the sensor's film");
 
         if (!weights.empty()) {
             storage->set_image(values.data(), weights.data());
@@ -1427,6 +1462,8 @@ void film_accumulators_t::write(sensor::film_storage_handle_t& film) const {
     };
     if (polarimetric)
         write(dynamic_cast<sensor::film_storage_t<true, 2>*>(&film));
+    else if (film.dimensions_count()==3)
+        write(dynamic_cast<sensor::film_storage_t<false, 3>*>(&film));
     else
         write(dynamic_cast<sensor::film_storage_t<false, 2>*>(&film));
 }

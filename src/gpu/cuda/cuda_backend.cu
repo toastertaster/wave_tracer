@@ -630,9 +630,10 @@ public:
 #if defined(REALISTIC_REMOTE_SENSING)
         telescope.upload(scene.telescope.data(), scene.telescope.size());
 #endif
+        volume_layers.upload(scene.volume_layers.data(), scene.volume_layers.size());
 
         // a polarimetric film's components have four values (Stokes parameters), and one weight
-        weights_size = std::size_t(scene.film.width) * scene.film.height * scene.film.components;
+        weights_size = std::size_t(scene.film.elements()) * scene.film.components;
         film_size = weights_size * (scene.film.polarimetric!=0 ? 4 : 1);
         film.resize(film_size);
         check(cudaMemset(film.get(), 0, film_size*sizeof(double)), "clearing the film");
@@ -667,6 +668,7 @@ public:
 #if defined(REALISTIC_REMOTE_SENSING)
         params.telescope = telescope.get();
 #endif
+        params.volume_layers = volume_layers.get();
         params.emitter_count = scene.emitter_count;
         params.sampled_emitter_count = scene.sampled_emitter_count;
         params.material_count = scene.material_count;
@@ -1196,6 +1198,7 @@ private:
 #if defined(REALISTIC_REMOTE_SENSING)
         h.telescope = host(host_arrays.telescope);
 #endif
+        h.volume_layers = host(host_arrays.volume_layers);
         const spectral_table_t& t = loaded[0].table;
         h.spectra = host(t.samples);
         h.emissions = host(t.emissions);
@@ -1231,6 +1234,7 @@ private:
     device_buffer_t<k::u32>           texels;
     device_buffer_t<k::real>          texel_luts;
     device_buffer_t<k::real>          fsd_lut;
+    device_buffer_t<k::volume_layer>  volume_layers;
 #if defined(REALISTIC_REMOTE_SENSING)
     device_buffer_t<k::telescope_desc> telescope;
 #endif

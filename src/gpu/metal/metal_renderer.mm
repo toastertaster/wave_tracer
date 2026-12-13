@@ -85,6 +85,7 @@ public:
 #if defined(REALISTIC_REMOTE_SENSING)
         params.telescope = upload(telescope, scene.telescope);
 #endif
+        params.volume_layers = upload(volume_layers, scene.volume_layers);
         params.emitter_count = scene.emitter_count;
         params.sampled_emitter_count = scene.sampled_emitter_count;
         params.material_count = scene.material_count;
@@ -94,7 +95,7 @@ public:
         params.params = scene.params;
 
         // a polarimetric film's components have four values (Stokes parameters), and one weight
-        weights_size = std::size_t(scene.film.width) * scene.film.height * scene.film.components;
+        weights_size = std::size_t(scene.film.elements()) * scene.film.components;
         film_size = weights_size * (scene.film.polarimetric!=0 ? 4 : 1);
         film.fill_zero(film_size);
         film_sum.assign(film_size, 0);
@@ -106,7 +107,7 @@ public:
             light_film.fill_zero(film_size);
             light_sum.assign(film_size, 0);
         }
-        flush_paths = std::uint64_t(scene.film.width) * scene.film.height * film_samples_per_flush;
+        flush_paths = scene.film.elements() * film_samples_per_flush;
 
         status_word.fill_zero(1);
         counters.fill_zero(1);
@@ -345,6 +346,7 @@ private:
 #if defined(REALISTIC_REMOTE_SENSING)
         h.telescope = host(telescope, params.telescope);
 #endif
+        h.volume_layers = host(volume_layers, params.volume_layers);
         return h;
     }
 
@@ -503,6 +505,7 @@ private:
 #if defined(REALISTIC_REMOTE_SENSING)
         add(telescope.get());
 #endif
+        add(volume_layers.get());
         add(film.get()); add(film_weights.get()); add(light_film.get());
         add(status_word.get()); add(counters.get());
         add(spectra.get()); add(sample_emissions.get()); add(sample_materials.get()); add(table_paths.get());
@@ -739,6 +742,7 @@ private:
 #if defined(REALISTIC_REMOTE_SENSING)
     buffer_t<k::telescope_desc> telescope{device};
 #endif
+    buffer_t<k::volume_layer>  volume_layers{device};
 
     // the GPU's float films (see `flush_film`), and the host's double-precision sums of them
     buffer_t<float>            film{device};

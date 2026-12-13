@@ -63,6 +63,7 @@ struct plt_scene_t {
 #if defined(REALISTIC_REMOTE_SENSING)
     std::vector<compute_kernel::telescope_desc> telescope;     // a telescope sensor's, or empty
 #endif
+    std::vector<compute_kernel::volume_layer> volume_layers;   // a virtual volume sensor's, or empty
     std::uint32_t emitter_count;
     std::uint32_t sampled_emitter_count;       // the first emitters, which the CDF samples; the rest are only hit
     std::uint32_t material_count;
@@ -104,9 +105,10 @@ public:
     virtual std::uint32_t finish() = 0;
 
     /**
-     * @brief Copies the film to `values`: element (x,y) component c at
-     *        `values[(y*width + x)*components + c]` (of a polarimetric film,
-     *        its Stokes parameters at `values[((y*width + x)*components + c)*4 + i]`);
+     * @brief Copies the film to `values`: element (x,y,z) component c at
+     *        `values[((z*height + y)*width + x)*components + c]` (of a
+     *        polarimetric film, its Stokes parameters at
+     *        `values[(((z*height + y)*width + x)*components + c)*4 + i]`);
      *        and, of block splats (backward plt_path, plt_bdpt), the sums of
      *        the reconstruction weights splatted with them to `weights` (one
      *        per component; nullptr skips them). Paths in flight have not
