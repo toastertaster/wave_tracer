@@ -35,12 +35,15 @@
 
 #include "defs.hpp"
 #include "film_statistics.hpp"
+#include "path_tags.hpp"
 
 namespace wt::sensor {
 
 class film_storage_handle_t {
 protected:
     bool records_sample_statistics = false;
+    // path-tagged deposits (if recorded)
+    std::unique_ptr<path_tag_store_t> path_tag_store;
 
     virtual void complete_direct_sample_impl() noexcept {}
 
@@ -54,15 +57,42 @@ public:
     [[nodiscard]] inline bool records_statistics() const noexcept { return records_sample_statistics; }
 
     /**
+     * @brief Whether this film records path-tagged deposits (see `path_tags_t`).
+     */
+    [[nodiscard]] inline bool records_path_tags() const noexcept { return !!path_tag_store; }
+    /**
+     * @brief The path tags this film records, if any.
+     */
+    [[nodiscard]] inline const path_tags_t* get_path_tags() const noexcept {
+        return path_tag_store ? &path_tag_store->get_tags() : nullptr;
+    }
+
+    /**
+     * @brief Records the direct splats also per path tag (see `path_tag_statistics_t`), from now on. Throws unless
+     *        the film is written by direct splats only.
+     */
+    virtual void record_path_tags(const wt_context_t& ctx, path_tags_t tags) = 0;
+
+    /**
+     * @brief The path-tagged sums and statistics recorded so far; empty unless the film records path tags.
+     *        (not thread safe: no worker may be writing to the film)
+     * @param samples_per_element samples per element written
+     */
+    [[nodiscard]] virtual std::optional<path_tag_statistics_t> path_tag_statistics(
+            const std::size_t samples_per_element) const { return std::nullopt; }
+
+    /**
      * @brief Marks the end of a sample (a path) whose direct splats the calling thread pool worker wrote: the
      *        path's contribution to each element it reached is squared into the statistics, and the samples
      *        count incremented. Integrators that write direct splats call it once per path traced, including
-     *        paths that splat nothing. No-op unless the film records statistics.
+     *        paths that splat nothing. No-op unless the film records statistics or path tags.
      *        (thread safe; from thread pool workers only)
      */
     inline void complete_direct_sample() noexcept {
         if (records_sample_statistics)
             complete_direct_sample_impl();
+        if (path_tag_store)
+            path_tag_store->complete_path();
     }
 
     /**
@@ -226,6 +256,7 @@ public:
         light_surfaces = std::move(o.light_surfaces);
         statistics_scratch = std::move(o.statistics_scratch);
         records_sample_statistics = o.records_sample_statistics;
+        path_tag_store = std::move(o.path_tag_store);
     }
 
     [[nodiscard]] inline size_t dimensions() const noexcept { return dims; }
@@ -283,16 +314,42 @@ public:
         });
     }
 
+    void record_path_tags(const wt_context_t& ctx, path_tags_t tags) override {
+        if (flags != sensor_write_flags_e::writes_direct_splats)
+            throw std::runtime_error("(film storage) path tags are recorded for films written by direct splats only");
+        path_tag_store = std::make_unique<path_tag_store_t>(
+                ctx, std::size_t(m::prod(dimensions())) * pixel_layout().components, std::move(tags));
+    }
+
+    [[nodiscard]] std::optional<path_tag_statistics_t> path_tag_statistics(
+            const std::size_t samples_per_element) const override {
+        if (!path_tag_store)
+            return std::nullopt;
+        const auto size = dimensions();
+        return path_tag_store->statistics(film_size(), pixel_layout().components, samples_per_element,
+                                          [&](std::size_t in) {
+            // storage linear index -> developed linear index (the flip is its own inverse)
+            size_t p;
+            for (auto d=0ul;d<Dims;++d) {
+                p[d] = typename size_t::value_type(in % size[d]);
+                in /= size[d];
+            }
+            return linear_index(position(p));
+        });
+    }
+
     /**
      * @brief Splat a value to a light image in this film.
      * (thread safe)
+     * @param tag the deposit's path tag (see `path_tags_t`), recorded if the film records path tags
      */
     void write_light_splat(const vec3u32_t& pos3,
                            const std::uint8_t comp,
                            const T& value,
                            const int radius,
                            const f_t* weights,
-                           const f_t scale=1) noexcept {
+                           const f_t scale=1,
+                           const std::uint32_t tag=no_path_tag) noexcept {
         assert(light_surfaces);
         if (!light_surfaces)
             return;
@@ -310,6 +367,12 @@ public:
                 storage(size_t{ p },comp) += v;
                 if (statistics_scratch)
                     add_to_path(statistics_scratch->get(), linear_index(size_t{ p })*pixel_layout().components + comp, v);
+                if (path_tag_store && tag!=no_path_tag) {
+                    if constexpr (polarimetric)
+                        path_tag_store->deposit(linear_index(size_t{ p })*pixel_layout().components + comp, tag, double(v.x));
+                    else
+                        path_tag_store->deposit(linear_index(size_t{ p })*pixel_layout().components + comp, tag, double(v));
+                }
             }
         });
     }

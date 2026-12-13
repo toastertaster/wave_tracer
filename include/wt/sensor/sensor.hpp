@@ -124,6 +124,19 @@ public:
                              const sensor_element_sample_t& element,
                              const radiant_flux_stokes_t& sample,
                              const wavenumber_t k) const noexcept = 0;
+
+    /**
+     * @brief As `splat_direct()`, with the sample's path tag (see `path_tags_t`), which films that record path
+     *        tags record. The default ignores the tag.
+     * (thread safe, when accessed for a thread pool worker)
+     */
+    virtual void splat_direct_tagged(film_storage_handle_t* storage_ptr,
+                                     const sensor_element_sample_t& element,
+                                     const radiant_flux_stokes_t& sample,
+                                     const wavenumber_t k,
+                                     const std::uint32_t tag) const noexcept {
+        splat_direct(storage_ptr, element, sample, k);
+    }
     
     /**
      * @brief Splats an integrator sample onto an image block.

@@ -21,6 +21,7 @@
 
 #include <wt/sampler/uniform.hpp>
 #include <wt/sensor/sensor/virtual_sensor.hpp>
+#include <wt/sensor/film/film_storage.hpp>
 #include <wt/scene/scene.hpp>
 
 
@@ -53,12 +54,28 @@ struct path_walk_data_t {
     // for RR
     f_t throughput = 1;
 
+    // the path so far (forward transport): the direction of its first segment, as it left the emitter, its last
+    // vertex and its length from the emitter to that vertex (used for path tags, see `sensor::path_tags_t`)
+    vec3_t launch_dir = {};
+    pqvec3_t path_vertex = {};
+    length_t path_length = {};
+    // the path's first tag (see `sensor::path_tags_t::first_tag()`), if the film records path tags
+    std::uint32_t first_tag = 0;
+
     // context (scene, sensor, accelerating data structure)
     const integrator_context_t& ctx;
 
     // use a uniform sampler for path sampling
     static sampler::uniform_t sampler;
 
+
+    // extends the path to a new vertex
+    inline void advance_path(const pqvec3_t& vertex) noexcept {
+        if constexpr (transport == transport_e::forward) {
+            path_length += m::length(vertex - path_vertex);
+            path_vertex = vertex;
+        }
+    }
 
     // transforms a beam after interaction
     inline void transform_surface_interaction(const intersection_surface_t& intersection,
@@ -67,6 +84,7 @@ struct path_walk_data_t {
                                               const bsdf::bsdf_result_t& bsdf,
                                               const f_t eta,
                                               const solid_angle_sampling_pd_t pdf_fwd) noexcept {
+        advance_path(intersection.wp);
         from_previous_dpd = pdf_fwd;
         prev_vert_geo = intersection;
         prev_vert_beam = beam;
@@ -86,6 +104,7 @@ struct path_walk_data_t {
                                              const dir3_t& woworld,
                                              const f_t weight,
                                              const solid_angle_sampling_pd_t pdf_fwd) noexcept {
+        advance_path(p);
         from_previous_dpd = pdf_fwd;
         prev_vert_geo = p;
         prev_vert_beam = beam;
@@ -104,6 +123,7 @@ struct path_walk_data_t {
             const dir3_t& woworld,
             const f_t weight,
             const solid_angle_sampling_pd_t pdf_fwd) noexcept {
+        advance_path(wp);
         from_previous_dpd = pdf_fwd;
         prev_vert_geo = wp;
         prev_vert_beam = beam;
@@ -209,6 +229,7 @@ inline bool sample_null_interaction(path_walk_data_t<BeamType>& data,
                                     const length_t beam_dist) noexcept {
     // do not create a vertex, null transform
     data.beam.transform_restart(interaction_wp, beam_dist);
+    data.advance_path(interaction_wp);
 
     // record stat
     stats::record_null_interaction();
@@ -608,14 +629,21 @@ inline void sensing(
         // TODO: MIS + spectral MIS
         const wavenumber_t mis = recp_spectral_pd;
 
+        // path tags, if the film records them
+        const auto* tags = data.ctx.film_surface->get_path_tags();
+
         struct splat_visitor_t final : sensor::virtual_coverage_sensor_t::deposit_visitor_t {
             const integrator_context_t& ctx;
             const wavenumber_t mis, k;
             const pending_fsd_t<BeamType>* fsd;
+            const sensor::path_tags_t* tags;
+            const path_walk_data_t<BeamType>& path;
 
             splat_visitor_t(const integrator_context_t& ctx, wavenumber_t mis, wavenumber_t k,
-                            const pending_fsd_t<BeamType>* fsd) noexcept
-                : ctx(ctx), mis(mis), k(k), fsd(fsd) {}
+                            const pending_fsd_t<BeamType>* fsd,
+                            const sensor::path_tags_t* tags,
+                            const path_walk_data_t<BeamType>& path) noexcept
+                : ctx(ctx), mis(mis), k(k), fsd(fsd), tags(tags), path(path) {}
 
             void operator()(const sensor::sensor_element_sample_t& element,
                             const spectral_radiant_flux_stokes_t& sL,
@@ -627,14 +655,21 @@ inline void sensing(
                         return;
                     L *= f;
                 }
-                splat_forward(ctx, element, L, k);
+                if (!tags) {
+                    splat_forward(ctx, element, L, k);
+                    return;
+                }
+                // the path's length from the emitter to the deposit
+                const auto length = path.path_length + m::length(wp - path.path_vertex);
+                const auto tag = tags->tag(path.first_tag, double(u::to_m(length)));
+                ctx.sensor->splat_direct_tagged(ctx.film_surface, element, L, k, tag);
             }
         };
 
         const auto integrate = [&](const BeamType& beam, const pending_fsd_t<BeamType>* fsd) {
             const auto max_distance = beam_propagation_distance -
                                       m::max<length_t>(0*u::m,m::dot(beam.dir(), origin_wp-beam.origin()));
-            auto visitor = splat_visitor_t{ data.ctx, mis, k, fsd };
+            auto visitor = splat_visitor_t{ data.ctx, mis, k, fsd, tags, data };
             virtual_sensor->integrate(beam, { 0*u::m, max_distance }, visitor);
         };
 
@@ -954,8 +989,12 @@ inline void integrate_forward(
             vertex_geo_variant_t{ *emitter_sample.surface } :
             vertex_geo_variant_t{ emitter_sample.beam.origin() },
         .opts = opts,
+        .launch_dir = vec3_t{ emitter_sample.beam.dir() },
+        .path_vertex = emitter_sample.surface ? emitter_sample.surface->wp : emitter_sample.beam.origin(),
         .ctx = ctx
     };
+    if (const auto* tags = ctx.film_surface->get_path_tags(); tags)
+        data.first_tag = tags->first_tag(data.launch_dir);
     random_walk(
         data,
         recp_spectral_pd

@@ -58,6 +58,10 @@ std::unique_ptr<sensor::film_storage_handle_t> wt::scene::create_render_film(
     auto film = sensor.create_sensor_film(ctx, integrator.sensor_write_flags(), statistics);
     if (film->records_statistics() && !integrator.completes_direct_samples())
         throw unsupported();
+    if (film->records_path_tags() && !integrator.completes_direct_samples())
+        throw std::runtime_error("(scene_renderer) sensor <" + sensor.get_id() + ">: path tags are recorded for "
+                                 "integrators that complete each path as a sample of direct splats (forward "
+                                 "plt_path); integrator <" + integrator.get_id() + "> does not");
     return film;
 }
 

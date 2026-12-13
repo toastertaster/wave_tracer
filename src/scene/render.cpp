@@ -153,6 +153,9 @@ std::pair<std::string, sensor_render_result_t> develop_sensor(
     std::shared_ptr<const sensor::film_statistics_t> statistics;
     if (auto stats = film_storage->statistics(spe_completed); stats)
         statistics = std::make_shared<const sensor::film_statistics_t>(std::move(*stats));
+    std::shared_ptr<const sensor::path_tag_statistics_t> path_tags;
+    if (auto tags = film_storage->path_tag_statistics(spe_completed); tags)
+        path_tags = std::make_shared<const sensor::path_tag_statistics_t>(std::move(*tags));
 
     return std::make_pair(
         sensor->get_id(), 
@@ -163,6 +166,7 @@ std::pair<std::string, sensor_render_result_t> develop_sensor(
             .spe_written = spe_completed,
             .fractional_spe = fractional_spe,
             .statistics = std::move(statistics),
+            .path_tags = std::move(path_tags),
         }
     );
 }
@@ -747,6 +751,9 @@ scene::render_result_t scene_renderer_t::render_gpu(
         if (film->records_statistics())
             throw gpu::gpu_error_t(std::format(
                 "GPU rendering does not record film statistics; sensor <{}> records them", s->get_id()));
+        if (film->records_path_tags())
+            throw gpu::gpu_error_t(std::format(
+                "GPU rendering does not record path tags; sensor <{}> records them", s->get_id()));
         if (samples_per_element==0) continue;
 
         // compiles the scene before uploading anything: unsupported scenes fail without an upload

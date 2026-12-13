@@ -12,6 +12,10 @@
 #include <optional>
 #include <utility>
 #include <algorithm>
+#include <cmath>
+#include <format>
+#include <limits>
+#include <map>
 
 #include <wt/scene/loader/node.hpp>
 #include <wt/scene/element/attributes.hpp>
@@ -36,14 +40,16 @@ virtual_volume_sensor_t::virtual_volume_sensor_t(const wt_context_t &ctx,
                                                  std::vector<pqrange_t<>> layer_ranges,
                                                  film_t film,
                                                  std::uint32_t samples_per_element,
-                                                 bool ray_trace)
+                                                 bool ray_trace,
+                                                 std::optional<path_tags_t> tags)
     : film_backed_sensor_t(ctx,
                            std::move(id),
                            std::move(film),
                            samples_per_element,
                            ray_trace),
       box(box),
-      layer_ranges(std::move(layer_ranges))
+      layer_ranges(std::move(layer_ranges)),
+      tags(std::move(tags))
 {
     const auto res = resolution();
     assert(this->layer_ranges.size()==res.z);
@@ -61,6 +67,16 @@ virtual_volume_sensor_t::virtual_volume_sensor_t(const wt_context_t &ctx,
         const auto volume = cell_extent_m.x * cell_extent_m.y * (z1-z0);
         layers.push_back(layer_t{ .z0 = z0, .z1 = z1, .recp_norm = f_t(1) / (elements * volume) });
     }
+}
+
+std::unique_ptr<film_storage_handle_t> virtual_volume_sensor_t::create_sensor_film(
+        const wt_context_t &context,
+        sensor_write_flags_e flags,
+        bool statistics) const {
+    auto storage = film_backed_sensor_scalar_t<3>::create_sensor_film(context, flags, statistics);
+    if (tags)
+        storage->record_path_tags(context, *tags);
+    return storage;
 }
 
 pqvec3_t virtual_volume_sensor_t::position_for_element(const sensor::sensor_element_sample_t& element) const noexcept {
@@ -237,13 +253,22 @@ scene::element::info_t virtual_volume_sensor_t::description() const {
     for (const auto& r : layer_ranges)
         layers_desc.emplace_back(attributes::make_vector(pqvec2_t{ r.min, r.max }));
 
-    return info_for_scene_element(*this, "virtual_volume", {
+    auto attribs = std::map<std::string, attribute_ptr>{
         { "min",         attributes::make_vector(box.min) },
         { "max",         attributes::make_vector(box.max) },
         { "cell extent", attributes::make_vector(cell_extent()) },
         { "layers",      attributes::make_array(std::move(layers_desc)) },
         { "film",        attributes::make_map(std::move(film_desc)) },
-    });
+    };
+    if (tags) {
+        attribs.emplace("direction azimuth bins",   attributes::make_scalar(tags->directions.azimuth_bins));
+        attribs.emplace("direction elevation bins", attributes::make_scalar(tags->directions.elevation_bins));
+        attribs.emplace("direction up",             attributes::make_vector(tags->directions.up_axis()));
+        attribs.emplace("direction azimuth zero",   attributes::make_vector(tags->directions.azimuth_zero_axis()));
+        attribs.emplace("path length bins",         attributes::make_scalar(tags->path_length_bins));
+        attribs.emplace("path length bin width",    attributes::make_scalar(f_t(tags->path_length_bin_width) * u::m));
+    }
+    return info_for_scene_element(*this, "virtual_volume", std::move(attribs));
 }
 
 
@@ -282,6 +307,11 @@ std::shared_ptr<virtual_volume_sensor_t> virtual_volume_sensor_t::load(
 
     bool ray_trace = false;
 
+    // path tags
+    std::optional<std::uint32_t> dir_az, dir_el, length_bins;
+    std::optional<vec3_t> dir_up, dir_zero;
+    std::optional<length_t> length_bin_width;
+
     for (auto& item : node.children_view()) {
     try {
         if (item.name() == "film") {
@@ -292,7 +322,13 @@ std::shared_ptr<virtual_volume_sensor_t> virtual_volume_sensor_t::load(
                  !scene::loader::read_attribute(item, "min", min) &&
                  !scene::loader::read_attribute(item, "max", max) &&
                  !scene::loader::read_attribute(item, "layers", layers_str) &&
-                 !scene::loader::read_attribute(item, "ray_trace_only", ray_trace))
+                 !scene::loader::read_attribute(item, "ray_trace_only", ray_trace) &&
+                 !scene::loader::read_attribute(item, "direction_azimuth_bins", dir_az) &&
+                 !scene::loader::read_attribute(item, "direction_elevation_bins", dir_el) &&
+                 !scene::loader::read_attribute(item, "direction_up", dir_up) &&
+                 !scene::loader::read_attribute(item, "direction_azimuth_zero", dir_zero) &&
+                 !scene::loader::read_attribute(item, "path_length_bins", length_bins) &&
+                 !scene::loader::read_attribute(item, "path_length_bin_width", length_bin_width))
             logger::cwarn()
                 << loader->node_description(item)
                 << "(virtual_volume sensor loader) unqueried node type " << item.name() << " (\"" << item["name"] << "\")" << '\n';
@@ -335,6 +371,39 @@ std::shared_ptr<virtual_volume_sensor_t> virtual_volume_sensor_t::load(
                                           l+1==depth ? box.max.z : box.min.z + f_t(l+1)*h });
     }
 
+    std::optional<path_tags_t> tags;
+    if (dir_az || dir_el || dir_up || dir_zero || length_bins || length_bin_width) {
+        path_tags_t t;
+        try {
+            t.directions = direction_bins_t{ dir_az.value_or(1), dir_el.value_or(1),
+                                             dir_up.value_or(vec3_t{ 0,1,0 }),
+                                             dir_zero.value_or(vec3_t{ 1,0,0 }) };
+        } catch (const std::exception& exp) {
+            throw scene_loading_exception_t("(virtual_volume sensor loader) " + std::string{ exp.what() }, node);
+        }
+        t.path_length_bins = length_bins.value_or(1);
+        if (t.path_length_bins==0)
+            throw scene_loading_exception_t("(virtual_volume sensor loader) 'path_length_bins' must be positive", node);
+        if (length_bin_width) {
+            t.path_length_bin_width = double(u::to_m(*length_bin_width));
+            if (!(t.path_length_bin_width>0) || !std::isfinite(t.path_length_bin_width))
+                throw scene_loading_exception_t("(virtual_volume sensor loader) 'path_length_bin_width' must be positive and finite", node);
+        } else if (t.path_length_bins>1) {
+            throw scene_loading_exception_t("(virtual_volume sensor loader) 'path_length_bin_width' must be provided for more than 1 path-length bin", node);
+        } else {
+            t.path_length_bin_width = std::numeric_limits<double>::infinity();
+        }
+
+        // dense storage: 24 bytes per cell, channel and tag
+        const auto values = double(film->elements().x) * film->elements().y * film->elements().z *
+                            film->pixel_layout().components * double(t.count());
+        if (values > double(max_tagged_values))
+            throw scene_loading_exception_t(std::format(
+                "(virtual_volume sensor loader) path tags need {} values (cells × channels × direction bins × "
+                "path-length bins); at most {} are supported", values, max_tagged_values), node);
+        tags = std::move(t);
+    }
+
     return std::make_shared<virtual_volume_sensor_t>(
         context,
         std::move(id),
@@ -342,6 +411,7 @@ std::shared_ptr<virtual_volume_sensor_t> virtual_volume_sensor_t::load(
         std::move(layers),
         std::move(film).value(),
         samples_per_element,
-        ray_trace || context.renderer_force_ray_tracing
+        ray_trace || context.renderer_force_ray_tracing,
+        std::move(tags)
     );
 }
