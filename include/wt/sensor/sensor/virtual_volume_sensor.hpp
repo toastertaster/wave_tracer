@@ -17,6 +17,7 @@
 #include <wt/sensor/sensor/film_backed_sensor.hpp>
 #include <wt/sensor/sensor/virtual_sensor.hpp>
 #include <wt/sensor/film/film.hpp>
+#include <wt/sensor/film/path_tags.hpp>
 #include <wt/sensor/sensor_sample.hpp>
 
 #include <wt/beam/beam.hpp>
@@ -60,12 +61,22 @@ namespace sensor {
  *
  *        Only forward transport writes to this sensor (forward `plt_path`): it supports direct splats only.
  *        No reconstruction filter is applied; each cell receives exactly its track-length deposits.
+ *
+ *        Path tags (optional, see `path_tags_t`): each deposit may also be recorded per the direction bin of its
+ *        path's first segment and per the bin of its path length from the emitter to the deposit's position (the
+ *        midpoint of the segment's track through the cell). The film then also holds, per cell and tag, the sum,
+ *        the sum of squares and the count of the paths' contributions (see `path_tag_statistics_t`), in dense
+ *        arrays of 24 bytes per cell, channel and tag.
  */
 class virtual_volume_sensor_t final : public film_backed_sensor_scalar_t<3>, public virtual_coverage_sensor_t {
     friend class wt::scene_t;
 
     // the spatial standard deviation of a sourced beam, w.r.t. sensor element size
     static constexpr f_t beam_source_spatial_stddev = .25;
+
+public:
+    /** @brief Most tagged values (cells × channels × tags) supported: 2^28 (6 GiB of storage). */
+    static constexpr std::uint64_t max_tagged_values = std::uint64_t(1)<<28;
 
 private:
     aabb_t box;
@@ -80,6 +91,8 @@ private:
     };
     std::vector<layer_t> layers;
 
+    std::optional<path_tags_t> tags;
+
 public:
     virtual_volume_sensor_t(const wt_context_t &ctx,
                             std::string id,
@@ -87,7 +100,8 @@ public:
                             std::vector<pqrange_t<>> layer_ranges,
                             film_t film,
                             std::uint32_t samples_per_element,
-                            bool ray_trace);
+                            bool ray_trace,
+                            std::optional<path_tags_t> tags = std::nullopt);
     virtual_volume_sensor_t(virtual_volume_sensor_t&&) = default;
 
     /**
@@ -109,6 +123,19 @@ public:
     [[nodiscard]] inline volume_t cell_volume(std::uint32_t layer) const noexcept {
         return m::prod(cell_extent()) * layer_ranges[layer].length();
     }
+
+    /**
+     * @brief The path tags the sensor's films record, if any.
+     */
+    [[nodiscard]] inline const auto& path_tags() const noexcept { return tags; }
+
+    /**
+     * @brief Creates the sensor storage, which records the path tags, if any.
+     */
+    [[nodiscard]] std::unique_ptr<film_storage_handle_t> create_sensor_film(
+            const wt_context_t &context,
+            sensor_write_flags_e flags,
+            bool statistics = false) const override;
 
     /**
      * @brief Total number of sensor elements (cells), per dimension.
@@ -201,6 +228,10 @@ public:
      *        separated list of z ranges, e.g. "1m..2m, 10m..30m"; their count must equal the film's depth; default:
      *        the film's depth uniform layers spanning the box), ``samples``, ``ray_trace_only``, and a
      *        3-dimensional ``film`` (width × height × depth cells).
+     *        Path tags (recorded if any of these is given): ``direction_azimuth_bins`` and
+     *        ``direction_elevation_bins`` (integers, default 1), ``direction_up`` and ``direction_azimuth_zero``
+     *        (vectors, default (0,1,0) and (1,0,0)), ``path_length_bins`` (integer, default 1) and
+     *        ``path_length_bin_width`` (length; needed for more than 1 path-length bin).
      */
     static std::shared_ptr<virtual_volume_sensor_t> load(
             std::string id,

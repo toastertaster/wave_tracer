@@ -15,6 +15,7 @@
 
 #include <wt/sensor/film/defs.hpp>
 #include <wt/sensor/film/film_statistics.hpp>
+#include <wt/sensor/film/path_tags.hpp>
 #include <wt/sensor/sensor.hpp>
 #include <wt/bitmap/bitmap.hpp>
 #include "wt/bitmap/common.hpp"
@@ -80,6 +81,9 @@ struct sensor_render_result_t {
 
     /** @brief Per-element sample statistics of the film, if it records them (see `sensor::film_statistics_t`). */
     std::shared_ptr<const sensor::film_statistics_t> statistics;
+    /** @brief Path-tagged sums and statistics of the film, if it records path tags (see
+     *         `sensor::path_tag_statistics_t`). */
+    std::shared_ptr<const sensor::path_tag_statistics_t> path_tags;
 };
 struct render_result_t {
     std::unordered_map<std::string, sensor_render_result_t> sensors;

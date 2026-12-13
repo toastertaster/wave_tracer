@@ -227,11 +227,13 @@ public:
      * @param storage_ptr   film storage to splat to
      * @param element       sensor element
      * @param sample        integrator sample
+     * @param tag           the sample's path tag (see `path_tags_t`), recorded if the storage records path tags
      */
     void splat_direct(film_storage_handle_t* storage_handle,
                       const sensor_element_sample_t& element,
                       const radiant_flux_stokes_t& sample,
-                      const wavenumber_t k) const noexcept {
+                      const wavenumber_t k,
+                      const std::uint32_t tag = no_path_tag) const noexcept {
         assert(sample.isfinite() && sample.intensity()>=zero);
 
         auto* storage_ptr = dynamic_cast<film_storage_type*>(storage_handle);
@@ -257,7 +259,7 @@ public:
                     continue;
 
             storage_ptr->write_light_splat(film_pos, c, val,
-                                           r, rfw.weights->data(), rfw.recp_total_weight);
+                                           r, rfw.weights->data(), rfw.recp_total_weight, tag);
         }
     }
     

@@ -22,6 +22,7 @@
 #include <wt/scene/render_accumulators.hpp>
 #include <wt/scene/scene.hpp>
 #include <wt/gpu/renderer.hpp>
+#include <wt/emitter/point.hpp>
 #include <wt/util/thread_pool/tpool.hpp>
 
 #include <wt/util/logger/logger.hpp>
@@ -153,6 +154,9 @@ std::pair<std::string, sensor_render_result_t> develop_sensor(
     std::shared_ptr<const sensor::film_statistics_t> statistics;
     if (auto stats = film_storage->statistics(spe_completed); stats)
         statistics = std::make_shared<const sensor::film_statistics_t>(std::move(*stats));
+    std::shared_ptr<const sensor::path_tag_statistics_t> path_tags;
+    if (auto tags = film_storage->path_tag_statistics(spe_completed); tags)
+        path_tags = std::make_shared<const sensor::path_tag_statistics_t>(std::move(*tags));
 
     return std::make_pair(
         sensor->get_id(), 
@@ -163,6 +167,7 @@ std::pair<std::string, sensor_render_result_t> develop_sensor(
             .spe_written = spe_completed,
             .fractional_spe = fractional_spe,
             .statistics = std::move(statistics),
+            .path_tags = std::move(path_tags),
         }
     );
 }
@@ -747,6 +752,13 @@ scene::render_result_t scene_renderer_t::render_gpu(
         if (film->records_statistics())
             throw gpu::gpu_error_t(std::format(
                 "GPU rendering does not record film statistics; sensor <{}> records them", s->get_id()));
+        if (film->records_path_tags())
+            throw gpu::gpu_error_t(std::format(
+                "GPU rendering does not record path tags; sensor <{}> records them", s->get_id()));
+        for (const auto& e : scene->emitters())
+            if (const auto* point = dynamic_cast<const emitter::point_t*>(e.get()); point && point->is_guided())
+                throw gpu::gpu_error_t(std::format(
+                    "GPU rendering does not support guided emission; point emitter <{}> is guided", e->get_id()));
         if (samples_per_element==0) continue;
 
         // compiles the scene before uploading anything: unsupported scenes fail without an upload

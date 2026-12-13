@@ -248,6 +248,13 @@ public:
                      const wavenumber_t k) const noexcept override {
         sensor_film.splat_direct(storage_ptr, element, sample, k);
     }
+    void splat_direct_tagged(film_storage_handle_t* storage_ptr,
+                             const sensor_element_sample_t& element,
+                             const radiant_flux_stokes_t& sample,
+                             const wavenumber_t k,
+                             const std::uint32_t tag) const noexcept override {
+        sensor_film.splat_direct(storage_ptr, element, sample, k, tag);
+    }
     
     /**
      * @brief Splats an integrator sample onto a film block.
