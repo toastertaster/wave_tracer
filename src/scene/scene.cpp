@@ -65,10 +65,15 @@ scene_t::scene_t(std::string id,
     // the integrator must write to the sensors only as they support
     for (const auto& s : sensors) {
         const auto needed = scene_integrator->sensor_write_flags();
-        if ((needed & ~s->supported_write_flags()) != 0)
+        const auto missing = needed & ~s->supported_write_flags();
+        if ((missing & sensor::sensor_write_flags_e::writes_direct_splats) != 0)
             throw std::runtime_error("(scene) sensor <" + s->get_id() + "> does not support the integrator <" +
                                      scene_integrator->get_id() + ">: it cannot connect to scene points "
                                      "(direct splats), as forward plt_path and plt_bdpt need; use backward plt_path");
+        if ((missing & sensor::sensor_write_flags_e::writes_block_splats) != 0)
+            throw std::runtime_error("(scene) sensor <" + s->get_id() + "> does not support the integrator <" +
+                                     scene_integrator->get_id() + ">: it cannot be sampled "
+                                     "(block splats), as backward plt_path and plt_bdpt need; use forward plt_path");
     }
 
     // build emitter sampling data per each sensor

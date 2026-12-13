@@ -106,6 +106,7 @@ set(SRC
     src/sensor/sensor_loader.cpp
     src/sensor/perspective.cpp
     src/sensor/virtual_plane_sensor.cpp
+    src/sensor/virtual_volume_sensor.cpp
 
     src/sensor/response/response_loader.cpp
     src/sensor/response/monochromatic.cpp

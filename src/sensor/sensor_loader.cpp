@@ -12,6 +12,7 @@
 #include <wt/scene/loader/node.hpp>
 #include <wt/sensor/sensor/perspective.hpp>
 #include <wt/sensor/sensor/virtual_plane_sensor.hpp>
+#include <wt/sensor/sensor/virtual_volume_sensor.hpp>
 
 #include <wt/math/transform/transform.hpp>
 #if defined(REALISTIC_REMOTE_SENSING)
@@ -41,6 +42,11 @@ std::shared_ptr<sensor_t> sensor_t::load(std::string id,
         if (polarimetric)
             throw scene_loading_exception_t("(sensor loader) polarimetric sensor not supported for this sensor type", node);
         return virtual_plane_sensor_t::load(std::move(id), loader, node, context);
+    }
+    else if (type=="virtual_volume") {
+        if (polarimetric)
+            throw scene_loading_exception_t("(sensor loader) polarimetric sensor not supported for this sensor type", node);
+        return virtual_volume_sensor_t::load(std::move(id), loader, node, context);
     }
 #if defined(REALISTIC_REMOTE_SENSING)
     else if (type=="satellite_frame")

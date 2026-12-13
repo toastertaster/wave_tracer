@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<!-- Fluence in three layers above a ground plane with two buildings, lit by a
+     point emitter at 1 GHz. The virtual_volume sensor records the fluence rate
+     (W/m²) in 64×64 cells per layer, at 1–2 m, 10–30 m and 55–65 m. Render with
+     the command line tool; each layer is written as a separate image (_z0, _z1, _z2). -->
+<scene version="0.1.0" >
+
+	<default name="spp" value="16"/>
+	<default name="res" value="64"/>
+
+	<default name="db_min" value="-90"/>
+	<default name="db_max" value="-20"/>
+
+	<integrator type="plt_path" >
+		<integer name="max_depth" value="8" />
+		<string name="direction" value="forward"/>
+		<boolean name="russian_roulette" value="false"/>
+	</integrator>
+
+	<sensor type="virtual_volume" id="fluence">
+		<point name="min" value="-40m, -40m, 0m" />
+		<point name="max" value="40m, 40m, 65m" />
+		<string name="layers" value="1m..2m, 10m..30m, 55m..65m" />
+
+		<integer name="samples" value="$spp" />
+		<film type="array" >
+			<integer name="width" value="$res" />
+			<integer name="height" value="$res" />
+			<integer name="depth" value="3" />
+
+			<response type="monochromatic">
+				<spectrum type="discrete" wavelength="1GHz" />
+				<tonemap type="dB">
+					<range value="$db_min .. $db_max" />
+				</tonemap>
+			</response>
+		</film>
+	</sensor>
+
+	<emitter type="point">
+		<point name="position" value="-15m, 5m, 20m"/>
+		<spectrum name="radiant_intensity" type="discrete" wavelength="1GHz" value="1" />
+	</emitter>
+
+	<bsdf type="twosided" id="concrete">
+		<bsdf type="surface_spm">
+			<spectrum name="IOR" ITU="concrete" />
+			<spectrum name="transmission_scale" constant="0" />
+		</bsdf>
+	</bsdf>
+
+	<!-- ground -->
+	<shape type="rectangle">
+		<point name="p" value="-60m, -60m, 0m" />
+		<vector name="x" value="120m, 0m, 0m" />
+		<vector name="y" value="0m, 120m, 0m" />
+		<ref id="concrete" />
+	</shape>
+
+	<!-- buildings -->
+	<shape type="cube">
+		<quantity name="length" value="1m" />
+		<transform name="to_world" >
+			<scale x="12" y="10" z="40" />
+			<translate x="10m" y="0m" z="20m" />
+		</transform>
+		<ref id="concrete" />
+	</shape>
+	<shape type="cube">
+		<quantity name="length" value="1m" />
+		<transform name="to_world" >
+			<scale x="8" y="20" z="25" />
+			<translate x="-5m" y="-20m" z="12.5m" />
+		</transform>
+		<ref id="concrete" />
+	</shape>
+
+</scene>
