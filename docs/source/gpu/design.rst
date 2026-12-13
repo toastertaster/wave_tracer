@@ -42,6 +42,7 @@ Interrupts wait for the current pass to end: with an expensive scene, a pass can
 
 Every path is one sample of one element: path :math:`s \cdot \text{elements} + e` is sample :math:`s` of element :math:`e` (forward paths, which start at emitters, ignore their element, as on the CPU).
 The GPU accumulates the paths' splats into films (with atomic additions), as the CPU's integrators splat them: backward ``plt_path`` into image blocks with reconstruction weights, forward ``plt_path`` directly, and ``plt_bdpt`` both, the latter into a separate light image.
+Forward ``plt_path`` splats each beam segment where its central ray crosses a ``virtual_plane``, or into each cell of a ``virtual_volume`` that its central ray crosses (a 2D DDA in x and y per layer of cells, as ``virtual_volume_sensor_t::integrate``), including the last segment of a beam that leaves the scene; diffraction pending from the previous interaction is evaluated at each deposit's position.
 With CUDA, the films are in double precision on the GPU.
 Metal has no 64-bit floating point, so the Metal backend accumulates in 32-bit floats on the GPU, and adds them into double-precision films on the host (see `Precision and limits`_).
 When a render completes, or a preview or capture is asked for, the films are downloaded into the sensor's film storage, and developed, tonemapped and written by the CPU's code.

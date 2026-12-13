@@ -14,9 +14,13 @@ Layers may be separated by gaps, which are not recorded.
 The reading is a track-length estimate: every beam segment deposits, into each cell its central ray crosses, the beam's power times the length of the ray inside the cell, per cell volume.
 A segment that follows a free-space diffraction (``FSD`` of ``plt_path``) deposits the diffracted intensity evaluated at the midpoint of the ray's track through each cell, so that a cell's reading depends on the field in the cell only.
 No reconstruction filter is applied.
-Only forward transport (``plt_path`` with ``direction="forward"``) writes to this sensor; GPU rendering does not support it.
+Only forward transport (``plt_path`` with ``direction="forward"``) writes to this sensor.
 Forward transport traces ``samples`` × (number of cells) paths in total.
 With the film's ``statistics`` attribute set, each cell also records the sample statistics of its reading, from which its Monte Carlo variance follows (see :doc:`../film`).
+
+The sensor renders on the GPU too (see :doc:`../../../gpu/usage`), with rays or beams, with or without free-space diffraction, depositing as the CPU does: the same cells, track lengths and per-cell diffraction intensities, including the last segment of a beam that leaves the scene.
+GPU renders agree with CPU renders statistically.
+GPU rendering does not record film statistics.
 
 Without free-space diffraction the readings are unchanged when the emitter and the cell read exchange places (reciprocity), within Monte Carlo error.
 With free-space diffraction this does not hold in general, as forward free-space diffraction is not reciprocal:
