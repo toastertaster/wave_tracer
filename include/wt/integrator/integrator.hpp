@@ -44,6 +44,13 @@ public:
     [[nodiscard]] virtual sensor::sensor_write_flags_e sensor_write_flags() const noexcept = 0;
 
     /**
+     * @brief Whether the integrator writes direct splats only, and marks the end of every path it traces with
+     *        `wt::sensor::film_storage_handle_t::complete_direct_sample()`, so that the films it writes can record
+     *        per-element sample statistics (see `wt::sensor::film_statistics_t`).
+     */
+    [[nodiscard]] virtual bool completes_direct_samples() const noexcept { return false; }
+
+    /**
      * @brief Integrates light transport in the scene, given a sensor element and samples count.
      *        The arguments `block` and `sensor_element` are only used when `sensor_write_flags()` sets `wt::sensor::sensor_write_flags_e::writes_block_splats`, otherwise are ignored.
      * 

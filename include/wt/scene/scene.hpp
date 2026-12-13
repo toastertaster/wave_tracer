@@ -90,6 +90,15 @@ public:
     [[nodiscard]] inline const auto& get_world_aabb() const { return world_aabb; }
 
     /**
+     * @brief Updates what the scene derives from its emitters (each sensor's emitter and spectral sampling
+     *        distributions), after emitters changed in place, e.g. `emitter::point_t::set_position()` or
+     *        `emitter::point_t::set_intensity_scale()`. The geometry and its acceleration structure are not
+     *        rebuilt: emitters that are not part of the geometry may change (point, spot and directional emitters),
+     *        area emitters' shapes may not. Not thread safe: the scene must not be rendering.
+     */
+    void emitters_changed(const wt_context_t& ctx);
+
+    /**
      * @brief Given a sensor, samples an emitter from all scene emitters, as well as a wavenumber from the sampled emitter's spectrum (integrated over the sensor's spectrum).
      * @param sensor used sensor
      */

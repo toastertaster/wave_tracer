@@ -81,6 +81,14 @@ scene_t::scene_t(std::string id,
         this->scene_sensors.emplace(ctx, std::move(s), this);
 }
 
+void scene_t::emitters_changed(const wt_context_t& ctx) {
+    // rebuild each sensor's emitter sampling data
+    std::set<scene::scene_sensor_t> rebuilt;
+    for (const auto& scs : scene_sensors)
+        rebuilt.emplace(ctx, scs.sensor, this);
+    scene_sensors = std::move(rebuilt);
+}
+
 scene::element::info_t scene_t::description() const {
     using namespace scene::element;
 

@@ -12,6 +12,7 @@
 #include <optional>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 #include <wt/sensor/block/sensor_element.hpp>
 #include <wt/sensor/block/padded_block.hpp>
@@ -33,12 +34,44 @@
 #include <wt/util/thread_pool/tpool_worker_arena.hpp>
 
 #include "defs.hpp"
+#include "film_statistics.hpp"
 
 namespace wt::sensor {
 
 class film_storage_handle_t {
+protected:
+    bool records_sample_statistics = false;
+
+    virtual void complete_direct_sample_impl() noexcept {}
+
 public:
     virtual ~film_storage_handle_t() noexcept = default;
+
+    /**
+     * @brief Whether this film records per-element sample statistics of its direct splats (see
+     *        `film_statistics_t`).
+     */
+    [[nodiscard]] inline bool records_statistics() const noexcept { return records_sample_statistics; }
+
+    /**
+     * @brief Marks the end of a sample (a path) whose direct splats the calling thread pool worker wrote: the
+     *        path's contribution to each element it reached is squared into the statistics, and the samples
+     *        count incremented. Integrators that write direct splats call it once per path traced, including
+     *        paths that splat nothing. No-op unless the film records statistics.
+     *        (thread safe; from thread pool workers only)
+     */
+    inline void complete_direct_sample() noexcept {
+        if (records_sample_statistics)
+            complete_direct_sample_impl();
+    }
+
+    /**
+     * @brief The per-element sample statistics recorded so far; empty unless the film records statistics.
+     *        (not thread safe: no worker may be writing to the film)
+     * @param samples_per_element samples per element written (the developed value is `sum` over it)
+     */
+    [[nodiscard]] virtual std::optional<film_statistics_t> statistics(
+            const std::size_t samples_per_element) const { return std::nullopt; }
 
     [[nodiscard]] virtual vec3u32_t film_size() const noexcept = 0;
     [[nodiscard]] virtual int dimensions_count() const noexcept = 0;
@@ -151,13 +184,18 @@ private:
     }
 
 public:
+    /**
+     * @param statistics record per-element sample statistics of the direct splats (see `film_statistics_t`);
+     *                   requires ``flags`` to be ``writes_direct_splats`` only
+     */
     film_storage_t(const wt_context_t& ctx, 
                    size_t size,
                    bvec_t flip,
                    bitmap::pixel_layout_t pixel_layout,
                    const element_t& fill, 
                    sensor_write_flags_e flags,
-                   std::shared_ptr<response::tonemap_t> sensor_tonemap)
+                   std::shared_ptr<response::tonemap_t> sensor_tonemap,
+                   bool statistics = false)
         : sensor_tonemap(std::move(sensor_tonemap)),
           dims(size),
           film_pixel_layout(pixel_layout),
@@ -170,10 +208,24 @@ public:
         if ((flags & sensor_write_flags_e::writes_direct_splats) != 0)
             light_surfaces.emplace(ctx.threadpool->create_worker_arena(
                 light_image_t::create(size, pixel_layout, (StorageT)fill.value)));
+
+        if (statistics) {
+            if (flags != sensor_write_flags_e::writes_direct_splats)
+                throw std::runtime_error("(film storage) sample statistics are recorded for films written by "
+                                         "direct splats only");
+            const auto values = std::size_t(m::prod(size)) * pixel_layout.components;
+            statistics_scratch.emplace(ctx.threadpool->create_worker_arena(path_statistics_t{
+                .sum_of_squares = std::vector<StorageT>(values, StorageT{}),
+                .path = std::vector<StorageT>(values, StorageT{}),
+            }));
+            records_sample_statistics = true;
+        }
     }
     film_storage_t(film_storage_t&& o) noexcept {
         image = std::move(o.image);
         light_surfaces = std::move(o.light_surfaces);
+        statistics_scratch = std::move(o.statistics_scratch);
+        records_sample_statistics = o.records_sample_statistics;
     }
 
     [[nodiscard]] inline size_t dimensions() const noexcept { return dims; }
@@ -253,9 +305,62 @@ public:
             const auto w = weights[i++] * scale;
 
             const auto p = pos + ridx;
-            if (m::all(p >= index_t{ 0 } && p < index_t{ storage.dimensions() }))
-                storage(size_t{ p },comp) += (StorageT)(w * value);
+            if (m::all(p >= index_t{ 0 } && p < index_t{ storage.dimensions() })) {
+                const auto v = (StorageT)(w * value);
+                storage(size_t{ p },comp) += v;
+                if (statistics_scratch)
+                    add_to_path(statistics_scratch->get(), linear_index(size_t{ p })*pixel_layout().components + comp, v);
+            }
         });
+    }
+
+    /**
+     * @brief The per-element sample statistics recorded so far; empty unless the film records statistics.
+     *        (not thread safe: no worker may be writing to the film)
+     */
+    [[nodiscard]] std::optional<film_statistics_t> statistics(
+            const std::size_t samples_per_element) const override {
+        if (!statistics_scratch || !light_surfaces)
+            return std::nullopt;
+
+        const auto comps = pixel_layout().components;
+        const auto size  = dimensions();
+        const auto values = std::size_t(m::prod(size)) * comps;
+
+        film_statistics_t ret{
+            .size = film_size(),
+            .dimensions = std::uint32_t(Dims),
+            .components = comps,
+            .values_per_component = std::uint32_t(values_per_component),
+            .sum = std::vector<double>(values*values_per_component, 0),
+            .sum_of_squares = std::vector<double>(values*values_per_component, 0),
+            .samples = 0,
+            .scale = samples_per_element>0 ? 1/double(samples_per_element) : 0,
+        };
+        const auto put = [&](std::vector<double>& out, std::size_t idx, const StorageT& v) {
+            if constexpr (polarimetric) {
+                for (int i=0;i<4;++i)
+                    out[idx*4 + i] += double(v[i]);
+            } else {
+                out[idx] += double(v);
+            }
+        };
+
+        for (const auto& scratch : *statistics_scratch)
+            ret.samples += scratch.paths;
+        for_range(size_t{ 0 }, size, [&](auto p) {
+            // laid out as the developed film
+            const auto pos = position(p);
+            const auto out = linear_index(p), in = linear_index(pos);
+            for (std::uint8_t c=0;c<comps;++c) {
+                for (const auto& limage : *light_surfaces)
+                    put(ret.sum, out*comps + c, limage(pos,c));
+                for (const auto& scratch : *statistics_scratch)
+                    put(ret.sum_of_squares, out*comps + c, scratch.sum_of_squares[in*comps + c]);
+            }
+        });
+
+        return ret;
     }
 
     /** @brief Values per element component in the arrays of ``set_image`` and ``set_light_image``. */
@@ -506,6 +611,46 @@ public:
 
 private:
     using light_images_t = thread_pool::tpool_worker_arena_t<light_image_t>;
+
+    // a thread pool worker's sample statistics: the sums of squares of its completed paths' contributions, and
+    // the contributions of its path in progress (and the values it touched, which are reset when it completes)
+    struct path_statistics_t {
+        std::vector<StorageT> sum_of_squares;
+        std::vector<StorageT> path;
+        std::vector<std::size_t> touched;
+        std::uint64_t paths = 0;
+    };
+
+    // linear index of a film element, x fastest
+    [[nodiscard]] inline std::size_t linear_index(const size_t& p) const noexcept {
+        std::size_t idx = 0, stride = 1;
+        for (auto d=0ul;d<Dims;++d) {
+            idx += std::size_t(p[d]) * stride;
+            stride *= dims[d];
+        }
+        return idx;
+    }
+
+    static inline void add_to_path(path_statistics_t& s, std::size_t idx, const StorageT& v) noexcept {
+        auto& x = s.path[idx];
+        if (x == StorageT{})
+            s.touched.push_back(idx);
+        x += v;
+    }
+
+    void complete_direct_sample_impl() noexcept override {
+        auto& s = statistics_scratch->get();
+        for (const auto idx : s.touched) {
+            auto& x = s.path[idx];
+            s.sum_of_squares[idx] += x*x;
+            x = StorageT{};
+        }
+        s.touched.clear();
+        ++s.paths;
+    }
+
+    // per-element sample statistics, a copy for each thread pool worker (if recorded)
+    std::optional<thread_pool::tpool_worker_arena_t<path_statistics_t>> statistics_scratch;
 
     // written by blocks
     std::optional<image_t> image;

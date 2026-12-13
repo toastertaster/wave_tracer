@@ -19,6 +19,7 @@
 #include <chrono>
 
 #include <wt/scene/scene_renderer.hpp>
+#include <wt/scene/render_accumulators.hpp>
 #include <wt/scene/scene.hpp>
 #include <wt/gpu/renderer.hpp>
 #include <wt/util/thread_pool/tpool.hpp>
@@ -149,6 +150,10 @@ std::pair<std::string, sensor_render_result_t> develop_sensor(
         << (film_storage->dimensions_count()==3 ? "×" + std::to_string(film_storage->film_size().z) : std::string{})
         << " @ " << spe_completed << "spp" << '\n';
 
+    std::shared_ptr<const sensor::film_statistics_t> statistics;
+    if (auto stats = film_storage->statistics(spe_completed); stats)
+        statistics = std::make_shared<const sensor::film_statistics_t>(std::move(*stats));
+
     return std::make_pair(
         sensor->get_id(), 
         sensor_render_result_t{
@@ -157,8 +162,19 @@ std::pair<std::string, sensor_render_result_t> develop_sensor(
             .developed_films = std::move(developed_films),
             .spe_written = spe_completed,
             .fractional_spe = fractional_spe,
+            .statistics = std::move(statistics),
         }
     );
+}
+
+
+render_result_t render_accumulators_t::develop() const {
+    render_result_t ret;
+    for (const auto& s : sensors) {
+        s.update_film_from_gpu();
+        ret.sensors.emplace(develop_sensor(s.sensor, s.film.get(), s.samples_per_element, std::nullopt, {}));
+    }
+    return ret;
 }
 
 
@@ -190,7 +206,11 @@ struct block_renderer_t {
 struct render_context_t {
     const sensor::sensor_t* sensor;
 
-    std::unique_ptr<sensor::film_storage_handle_t> film_storage;
+    // the film rendered to: owned, or of persistent accumulators
+    std::unique_ptr<sensor::film_storage_handle_t> owned_film_storage;
+    sensor::film_storage_handle_t* film_storage;
+    // the accumulators rendered to, if any
+    render_accumulators_t::sensor_accumulators_t* accumulators;
     integrator::integrator_context_t integrator_ctx;
 
     const std::size_t total_jobs;
@@ -208,10 +228,13 @@ struct render_context_t {
                      task_completion_signal_t& task_completion_signal,
                      const sensor::sensor_t* sensor,
                      std::size_t total_jobs, std::size_t samples_per_block, std::size_t samples_per_element,
-                     std::unique_ptr<sensor::film_storage_handle_t> film_storage) noexcept
+                     std::unique_ptr<sensor::film_storage_handle_t> owned_film_storage,
+                     render_accumulators_t::sensor_accumulators_t* accumulators) noexcept
         : sensor(sensor),
-          film_storage(std::move(film_storage)),
-          integrator_ctx(&ctx, scene, &ads, sensor, this->film_storage.get()),
+          owned_film_storage(std::move(owned_film_storage)),
+          film_storage(accumulators ? accumulators->film.get() : this->owned_film_storage.get()),
+          accumulators(accumulators),
+          integrator_ctx(&ctx, scene, &ads, sensor, film_storage),
           total_jobs(total_jobs),
           recp_total_jobs(f_t(1)/total_jobs),
           samples_per_block(samples_per_block),
@@ -227,7 +250,7 @@ struct render_context_t {
         const auto spb = m::min(samples_per_block, samples_per_element-enqueued_samples);
 
         // acquire a block
-        auto block = sensor->acquire_sensor_block(film_storage.get(), enqueued_jobs % blocks);
+        auto block = sensor->acquire_sensor_block(film_storage, enqueued_jobs % blocks);
         // queue render job
         auto f =
             integrator_ctx.wtcontext->threadpool->enqueue([this, spb,
@@ -317,17 +340,29 @@ struct render_context_t {
         return (std::size_t)(m::round(fractional_spp_complete()) + f_t(.5));
     }
 
+    // samples per element accumulated before this render
+    [[nodiscard]] std::size_t accumulated_spe() const noexcept {
+        return accumulators ? accumulators->samples_per_element : 0;
+    }
+
     [[nodiscard]] auto develop(const duration_t& render_elapsed_time) const {
-        return develop_sensor(sensor, film_storage.get(), this->spp_complete(),
-                              is_complete() ? std::nullopt : std::optional<f_t>{ fractional_spp_complete() },
+        const auto base = accumulated_spe();
+        return develop_sensor(sensor, film_storage, base + this->spp_complete(),
+                              is_complete() ? std::nullopt : std::optional<f_t>{ f_t(base) + fractional_spp_complete() },
                               render_elapsed_time);
+    }
+
+    // adds the samples rendered to the accumulators, if any
+    void commit_to_accumulators() noexcept {
+        if (accumulators)
+            accumulators->samples_per_element += spp_complete();
     }
 
 private:
     inline void complete_job(completed_render_job_t&& job) const noexcept {
         film_storage->write_block(job.block);
         // and release block for reuse
-        sensor->release_sensor_block(film_storage.get(), std::move(job.block));
+        sensor->release_sensor_block(film_storage, std::move(job.block));
     }
 };
 
@@ -423,6 +458,9 @@ scene::render_result_t scene_renderer_t::render(
     // grab a copy of sensors to render
     const auto& sensors = scene->sensors();
 
+    if (opts.accumulators && &opts.accumulators->get_scene()!=scene)
+        throw std::runtime_error("(scene_renderer) render accumulators of another scene");
+
     task_completion_signal_t task_completion_signal;
 
     // build render ctxs
@@ -431,9 +469,15 @@ scene::render_result_t scene_renderer_t::render(
     for (const auto& scs : sensors) {
         const auto* s = scs.get_sensor();
 
-        auto film_storage = s->create_sensor_film(ctx, scene->integrator().sensor_write_flags());
-        const auto samples_per_element = s->requested_samples_per_element();
         // ignore 0spp sensors (useful to selectively turn off sensors)
+        if (s->requested_samples_per_element()==0) continue;
+        const auto samples_per_element = opts.samples_per_element.value_or(s->requested_samples_per_element());
+
+        auto* accumulators = opts.accumulators ? opts.accumulators->find(s) : nullptr;
+        if (opts.accumulators && !accumulators)
+            throw std::runtime_error("(scene_renderer) render accumulators lack sensor <" + s->get_id() + ">");
+        auto film_storage = accumulators ? nullptr :
+            create_render_film(*scene, *s, ctx, opts.film_statistics);
         if (samples_per_element==0) continue;
 
         // Blocks
@@ -442,13 +486,13 @@ scene::render_result_t scene_renderer_t::render(
         const auto blocks_to_queue = (samples_per_element+samples_per_block-1)/samples_per_block;
         const auto sensor_total_jobs = std::size_t(total_blocks)*blocks_to_queue;
 
-        print_sensor_summary(s, film_storage.get());
+        print_sensor_summary(s, accumulators ? accumulators->film.get() : film_storage.get());
 
         render_ctxs.emplace_back(ctx, ads, scene,
                                  task_completion_signal,
                                  s, 
                                  sensor_total_jobs, samples_per_block, samples_per_element, 
-                                 std::move(film_storage));
+                                 std::move(film_storage), accumulators);
         // reserve enqueued jobs storage
         render_ctxs.back().futures.reserve((std::size_t)((parallel_jobs_factor+1) * (f_t)ctx.threadpool->thread_count()));
 
@@ -486,12 +530,12 @@ scene::render_result_t scene_renderer_t::render(
     if (opts.previewer) {
         scene_previewer_t::sensors_map_t preview_sensors;
         for (auto& rctx : render_ctxs)
-            preview_sensors.emplace(rctx.sensor->get_id(), rctx.film_storage.get());
+            preview_sensors.emplace(rctx.sensor->get_id(), rctx.film_storage);
         previewer = std::make_unique<scene_previewer_t>(opts, preview_sensors);
 
-        // initial empty preview
+        // initial preview
         for (const auto& rctx : render_ctxs)
-            previewer->preview(rctx.sensor->get_id(), 0);
+            previewer->preview(rctx.sensor->get_id(), f_t(rctx.accumulated_spe()));
     }
 
     // Process render jobs
@@ -564,7 +608,8 @@ scene::render_result_t scene_renderer_t::render(
         // preview
         if (previewer) {
             for (const auto& rctx : incomplete_render_ctxs)
-                previewer->preview(rctx->sensor->get_id(), rctx->fractional_spp_complete());
+                previewer->preview(rctx->sensor->get_id(),
+                                   f_t(rctx->accumulated_spe()) + rctx->fractional_spp_complete());
         }
     }
 
@@ -590,7 +635,8 @@ scene::render_result_t scene_renderer_t::render(
     // update preview with final render
     if (previewer) {
         for (const auto& rctx : render_ctxs)
-            previewer->preview(rctx.sensor->get_id(), rctx.fractional_spp_complete());
+            previewer->preview(rctx.sensor->get_id(),
+                               f_t(rctx.accumulated_spe()) + rctx.fractional_spp_complete());
         previewer = {};
     }
 
@@ -606,8 +652,11 @@ scene::render_result_t scene_renderer_t::render(
             opts.progress_callback->on_complete(id, ret.render_elapsed_time);
 
         ret.sensors.emplace(rctx.develop(ret.render_elapsed_time));
-        assert(ret.sensors[id].spe_written == rctx.samples_per_element);
+        assert(ret.sensors[id].spe_written == rctx.accumulated_spe() + rctx.samples_per_element);
     }
+    // the samples rendered (all of them, unless terminated) are now accumulated
+    for (auto& rctx : render_ctxs)
+        rctx.commit_to_accumulators();
 
     wt::logger::cout(verbosity_e::info) << "(scene_renderer) done. Elapsed: " << std::format("{:%H:%M:%S}", ret.render_elapsed_time) << '\n';
 
@@ -629,8 +678,12 @@ scene::render_result_t scene_renderer_t::render_gpu(
 
     struct gpu_sensor_render_t {
         const sensor::sensor_t* sensor;
-        std::unique_ptr<sensor::film_storage_handle_t> film_storage;
-        std::unique_ptr<gpu::renderer_t> renderer;
+        // the film and renderer: owned, or of persistent accumulators
+        std::unique_ptr<sensor::film_storage_handle_t> owned_film_storage;
+        std::unique_ptr<gpu::renderer_t> owned_renderer;
+        sensor::film_storage_handle_t* film_storage;
+        gpu::renderer_t* renderer;
+        render_accumulators_t::sensor_accumulators_t* accumulators;
 
         std::size_t samples_per_element;
         std::size_t samples_per_pass;
@@ -639,14 +692,38 @@ scene::render_result_t scene_renderer_t::render_gpu(
         [[nodiscard]] bool is_complete() const noexcept { return samples_completed==samples_per_element; }
         [[nodiscard]] f_t progress() const noexcept { return f_t(samples_completed) / f_t(samples_per_element); }
 
-        void update_film() const { renderer->write_film(*film_storage); }
+        // samples per element accumulated before this render, and the index of the first sample it traces
+        [[nodiscard]] std::size_t accumulated_spe() const noexcept {
+            return accumulators ? accumulators->samples_per_element : 0;
+        }
+        [[nodiscard]] std::uint64_t first_sample() const noexcept {
+            return accumulators ? accumulators->gpu_next_sample : 0;
+        }
+
+        void update_film() const {
+            if (accumulators)
+                accumulators->update_film_from_gpu();
+            else
+                renderer->write_film(*film_storage);
+        }
         [[nodiscard]] auto develop(const duration_t& render_elapsed_time) const {
             update_film();
-            return develop_sensor(sensor, film_storage.get(), samples_completed,
-                                  is_complete() ? std::nullopt : std::optional<f_t>{ f_t(samples_completed) },
+            const auto spe = accumulated_spe() + samples_completed;
+            return develop_sensor(sensor, film_storage, spe,
+                                  is_complete() ? std::nullopt : std::optional<f_t>{ f_t(spe) },
                                   render_elapsed_time);
         }
+
+        // adds the samples rendered to the accumulators, if any
+        void commit_to_accumulators() noexcept {
+            if (!accumulators) return;
+            accumulators->samples_per_element += samples_completed;
+            accumulators->gpu_next_sample += samples_completed;
+        }
     };
+
+    if (opts.accumulators && &opts.accumulators->get_scene()!=scene)
+        throw std::runtime_error("(scene_renderer) render accumulators of another scene");
 
     // the ADS on the GPU, uploaded once and shared by the sensors' renderers
     std::shared_ptr<const gpu::geometry_t> geometry = opts.gpu_geometry;
@@ -657,27 +734,50 @@ scene::render_result_t scene_renderer_t::render_gpu(
     std::size_t total_passes = 0;
     for (const auto& scs : scene->sensors()) {
         const auto* s = scs.get_sensor();
-        const auto samples_per_element = s->requested_samples_per_element();
         // ignore 0spp sensors (useful to selectively turn off sensors)
+        if (s->requested_samples_per_element()==0) continue;
+        const auto samples_per_element = opts.samples_per_element.value_or(s->requested_samples_per_element());
+
+        auto* accumulators = opts.accumulators ? opts.accumulators->find(s) : nullptr;
+        if (opts.accumulators && !accumulators)
+            throw std::runtime_error("(scene_renderer) render accumulators lack sensor <" + s->get_id() + ">");
+        auto film_storage = accumulators ? nullptr :
+            create_render_film(*scene, *s, ctx, opts.film_statistics);
+        auto* film = accumulators ? accumulators->film.get() : film_storage.get();
+        if (film->records_statistics())
+            throw gpu::gpu_error_t(std::format(
+                "GPU rendering does not record film statistics; sensor <{}> records them", s->get_id()));
         if (samples_per_element==0) continue;
 
-        auto film_storage = s->create_sensor_film(ctx, scene->integrator().sensor_write_flags());
         // compiles the scene before uploading anything: unsupported scenes fail without an upload
-        auto renderer = geometry ?
-            std::make_unique<gpu::renderer_t>(geometry, *scene, *s, ads) :
-            std::make_unique<gpu::renderer_t>(*ctx.gpu_device, *scene, *s, ads);
-        if (!geometry)
-            geometry = renderer->uploaded_geometry();
+        const auto create_renderer = [&]() {
+            auto renderer = geometry ?
+                std::make_unique<gpu::renderer_t>(geometry, *scene, *s, ads) :
+                std::make_unique<gpu::renderer_t>(*ctx.gpu_device, *scene, *s, ads);
+            if (!geometry)
+                geometry = renderer->uploaded_geometry();
+            return renderer;
+        };
+        std::unique_ptr<gpu::renderer_t> owned_renderer;
+        if (!accumulators)
+            owned_renderer = create_renderer();
+        else if (!accumulators->gpu_renderer)
+            accumulators->gpu_renderer = create_renderer();
+        auto* renderer = accumulators ? accumulators->gpu_renderer.get() : owned_renderer.get();
+
         const auto samples_per_pass = std::clamp<std::size_t>(
                 gpu_paths_per_pass / renderer->paths_per_sample(), 1, samples_per_element);
 
-        print_sensor_summary(s, film_storage.get());
+        print_sensor_summary(s, film);
 
         total_passes += (samples_per_element+samples_per_pass-1) / samples_per_pass;
         renders.push_back(gpu_sensor_render_t{
             .sensor = s,
-            .film_storage = std::move(film_storage),
-            .renderer = std::move(renderer),
+            .owned_film_storage = std::move(film_storage),
+            .owned_renderer = std::move(owned_renderer),
+            .film_storage = film,
+            .renderer = renderer,
+            .accumulators = accumulators,
             .samples_per_element = samples_per_element,
             .samples_per_pass = samples_per_pass,
         });
@@ -697,12 +797,12 @@ scene::render_result_t scene_renderer_t::render_gpu(
     if (opts.previewer) {
         scene_previewer_t::sensors_map_t preview_sensors;
         for (auto& r : renders)
-            preview_sensors.emplace(r.sensor->get_id(), r.film_storage.get());
+            preview_sensors.emplace(r.sensor->get_id(), r.film_storage);
         previewer = std::make_unique<scene_previewer_t>(opts, preview_sensors);
 
-        // initial empty preview
+        // initial preview
         for (const auto& r : renders)
-            previewer->preview(r.sensor->get_id(), 0);
+            previewer->preview(r.sensor->get_id(), f_t(r.accumulated_spe()));
     }
 
     for (;;) {
@@ -762,7 +862,7 @@ scene::render_result_t scene_renderer_t::render_gpu(
         const auto samples = std::min(r.samples_per_pass, r.samples_per_element-r.samples_completed);
 
         state.jobs_enqueued = 1;
-        r.renderer->render(r.samples_completed, samples);
+        r.renderer->render(r.first_sample() + r.samples_completed, samples);
         r.samples_completed += samples;
         if (r.is_complete())
             r.renderer->finish();
@@ -774,7 +874,7 @@ scene::render_result_t scene_renderer_t::render_gpu(
             opts.progress_callback->progress_update(r.sensor->get_id(), r.progress());
         if (previewer) {
             r.update_film();
-            previewer->preview(r.sensor->get_id(), f_t(r.samples_completed));
+            previewer->preview(r.sensor->get_id(), f_t(r.accumulated_spe() + r.samples_completed));
         }
     }
 
@@ -808,8 +908,15 @@ scene::render_result_t scene_renderer_t::render_gpu(
     // update preview with final render
     if (previewer) {
         for (const auto& r : renders)
-            previewer->preview(r.sensor->get_id(), f_t(r.samples_completed));
+            previewer->preview(r.sensor->get_id(), f_t(r.accumulated_spe() + r.samples_completed));
         previewer = {};
+    }
+
+    // the samples rendered (all of them, unless terminated) are now accumulated
+    for (auto& r : renders) {
+        if (!r.is_complete())
+            r.renderer->finish();
+        r.commit_to_accumulators();
     }
 
     wt::logger::cout(verbosity_e::info) << "(scene_renderer) done. Elapsed: " << std::format("{:%H:%M:%S}", ret.render_elapsed_time) << '\n';

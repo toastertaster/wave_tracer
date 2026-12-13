@@ -1369,23 +1369,59 @@ void renderer_t::check_status(std::uint32_t status) {
 }
 
 void renderer_t::write_film(sensor::film_storage_handle_t& film) const {
+    read_accumulators().write(film);
+}
+
+film_accumulators_t renderer_t::read_accumulators() const {
+    // as the CPU's integrators write: backward plt_path, block splats; forward, direct splats; plt_bdpt,
+    // both (the direct splats into a light image of their own)
+    const std::size_t values_per_component = polarimetric ? 4 : 1;
+    film_accumulators_t ret;
+    ret.polarimetric = polarimetric;
+    ret.values.resize(film_elements * values_per_component);
+    if (params.block_splats()) {
+        ret.weights.resize(film_elements);
+        backend->read_film(ret.values.data(), ret.weights.data());
+        if (params.bdpt!=0) {
+            ret.light_values.resize(film_elements * values_per_component);
+            backend->read_light_film(ret.light_values.data());
+        }
+    } else {
+        backend->read_film(ret.values.data(), nullptr);
+    }
+    return ret;
+}
+
+void film_accumulators_t::add(const film_accumulators_t& o) {
+    if (o.empty())
+        return;
+    if (empty()) {
+        *this = o;
+        return;
+    }
+    const auto add_to = [](std::vector<double>& a, const std::vector<double>& b) {
+        if (a.size()!=b.size())
+            throw gpu_error_t("GPU film accumulators of different films cannot be added");
+        for (std::size_t i=0; i<a.size(); ++i)
+            a[i] += b[i];
+    };
+    add_to(values, o.values);
+    add_to(weights, o.weights);
+    add_to(light_values, o.light_values);
+}
+
+void film_accumulators_t::write(sensor::film_storage_handle_t& film) const {
     const auto write = [&](auto* storage) {
-        if (!storage || storage->pixel_layout().components*paths_per_spe!=film_elements)
+        if (!storage ||
+            storage->pixel_layout().components*std::size_t(m::prod(storage->dimensions())) *
+                storage->values_per_component!=values.size())
             throw gpu_error_t("GPU rendering expected the sensor's 2D film");
 
-        // as the CPU's integrators write: backward plt_path, block splats; forward, direct splats; plt_bdpt,
-        // both (the direct splats into a light image of their own)
-        std::vector<double> values(film_elements * storage->values_per_component);
-        if (params.block_splats()) {
-            std::vector<double> weights(film_elements);
-            backend->read_film(values.data(), weights.data());
+        if (!weights.empty()) {
             storage->set_image(values.data(), weights.data());
-            if (params.bdpt!=0) {
-                backend->read_light_film(values.data());
-                storage->set_light_image(values.data());
-            }
+            if (!light_values.empty())
+                storage->set_light_image(light_values.data());
         } else {
-            backend->read_film(values.data(), nullptr);
             storage->set_light_image(values.data());
         }
     };

@@ -119,6 +119,7 @@ set(SRC
     src/scene/loader/loader.cpp
     src/scene/loader/xml/loader.cpp
     src/scene/render.cpp
+    src/scene/render_accumulators.cpp
     src/scene/scene_build_sensor_sampling_data.cpp
     src/scene/scene.cpp
     src/scene/scene_element.cpp

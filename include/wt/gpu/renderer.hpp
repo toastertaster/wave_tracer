@@ -36,6 +36,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include <wt/gpu/gpu.hpp>
 #include <wt/gpu/kernel/scene.hpp>
@@ -56,6 +57,30 @@ namespace wt::gpu {
 
 class backend_renderer_t;
 class spectral_tables_t;
+
+/**
+ * @brief A GPU renderer's film accumulators, read back to the host: the sums of the splatted values, and of block
+ *        splats' reconstruction weights, and plt_bdpt's light image (laid out as `backend_renderer_t::read_film`).
+ */
+struct film_accumulators_t {
+    std::vector<double> values;
+    /** @brief Empty unless the film has block splats. */
+    std::vector<double> weights;
+    /** @brief Empty unless the film has block splats and direct splats (plt_bdpt). */
+    std::vector<double> light_values;
+    bool polarimetric = false;
+
+    [[nodiscard]] bool empty() const noexcept { return values.empty(); }
+
+    /** @brief Adds `o`, accumulated by a renderer of the same sensor (or nothing, if empty). */
+    void add(const film_accumulators_t& o);
+
+    /**
+     * @brief Writes the accumulators into `film`, a film storage the sensor created for the integrator's
+     *        splats, replacing its image and light image. Throws gpu_error_t if the film does not fit.
+     */
+    void write(sensor::film_storage_handle_t& film) const;
+};
 
 /** @brief Renders one sensor of a scene on a GPU. Not thread safe. */
 class renderer_t {
@@ -111,6 +136,10 @@ public:
      *        (plt_bdpt). Paths in flight are missing (see `render`).
      */
     void write_film(sensor::film_storage_handle_t& film) const;
+    /**
+     * @brief The accumulated samples, read back from the GPU. Paths in flight are missing (see `render`).
+     */
+    [[nodiscard]] film_accumulators_t read_accumulators() const;
 
 private:
     /** @brief Compiles the scene, then creates the backend renderer on the geometry `upload` returns. */

@@ -29,6 +29,9 @@ private:
 
     std::optional<length_t> extent;
 
+    // scales the radiant intensity spectrum
+    f_t intensity_scale = 1;
+
 public:
     point_t(std::string id, 
             const pqvec3_t& position, 
@@ -48,8 +51,25 @@ public:
 
     [[nodiscard]] inline const auto& get_position() const noexcept { return position; }
 
+    /**
+     * @brief Moves the emitter. Its scene must then be told (`scene_t::emitters_changed()`), and must not be
+     *        rendering.
+     */
+    inline void set_position(const pqvec3_t& p) noexcept { position = p; }
+
+    /**
+     * @brief The factor scaling the emitter's radiant intensity spectrum (and so its power); 1 as loaded.
+     */
+    [[nodiscard]] inline f_t get_intensity_scale() const noexcept { return intensity_scale; }
+    /**
+     * @brief Sets the factor scaling the emitter's radiant intensity spectrum (and so its power), relative to the
+     *        spectrum it was loaded with; non-negative. Its scene must then be told (`scene_t::emitters_changed()`),
+     *        and must not be rendering.
+     */
+    inline void set_intensity_scale(f_t scale) noexcept { intensity_scale = m::max<f_t>(0, scale); }
+
     [[nodiscard]] inline spectral_radiant_intensity_t spectral_radiant_intensity(const wavenumber_t k) const noexcept {
-        return spectrum->f(k) * spectral_radiant_intensity_t::unit;
+        return intensity_scale * spectrum->f(k) * spectral_radiant_intensity_t::unit;
     }
     
     /**
@@ -69,7 +89,7 @@ public:
      * @brief Computes total emitted power over a wavenumber range.
      */
     [[nodiscard]] inline radiant_flux_t power(const range_t<wavenumber_t>& krange) const noexcept override {
-        return spectrum->power(krange) * (u::W / u::ang::sr) * 
+        return intensity_scale * spectrum->power(krange) * (u::W / u::ang::sr) * 
                (m::four_pi * u::ang::sr);
     }
 

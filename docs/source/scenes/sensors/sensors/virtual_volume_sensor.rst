@@ -15,6 +15,7 @@ The reading is a track-length estimate: every beam segment deposits, into each c
 No reconstruction filter is applied.
 Only forward transport (``plt_path`` with ``direction="forward"``) writes to this sensor; GPU rendering does not support it.
 Forward transport traces ``samples`` × (number of cells) paths in total.
+With the film's ``statistics`` attribute set, each cell also records the sample statistics of its reading, from which its Monte Carlo variance follows (see :doc:`../film`).
 
 .. code-block:: xml
 

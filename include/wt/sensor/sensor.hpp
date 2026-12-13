@@ -81,10 +81,14 @@ public:
 
     /**
      * @brief Creates the sensor storage. Used as a render target for rendering.
+     * @param statistics record per-element sample statistics of direct splats (see `film_statistics_t`), even if
+     *                   the sensor's film does not ask for them; throws if they are recorded and ``flags`` are not
+     *                   direct splats only
      */
     [[nodiscard]] virtual std::unique_ptr<film_storage_handle_t> create_sensor_film(
             const wt::wt_context_t &context,
-            sensor_write_flags_e flags) const noexcept = 0;
+            sensor_write_flags_e flags,
+            bool statistics = false) const = 0;
 
     /**
      * @brief Total number of sensor elements (e.g., pixels), per dimension. Returns 1 for unused dimensions.

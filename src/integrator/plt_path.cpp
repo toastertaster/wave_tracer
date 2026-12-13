@@ -42,8 +42,11 @@ void plt_path_t::integrate(const integrator_context_t& ctx,
                            const vec3u32_t& sensor_element,
                            std::uint32_t samples_per_element) const noexcept {
     if (options.transport_direction == bsdf::transport_e::forward) {
-        for (std::uint32_t sample=0; sample<samples_per_element; ++sample)
+        for (std::uint32_t sample=0; sample<samples_per_element; ++sample) {
             plt_path::integrate_forward(ctx, sensor_element, options);
+            // each path is one sample of the film's per-element statistics
+            ctx.film_surface->complete_direct_sample();
+        }
     } else {
         // the element's wavenumbers: stratified over these samples (a Weyl sequence from a random start), so that
         // they cover the spectrum evenly, e.g. each band of a multispectral sensor gets its share of the samples
