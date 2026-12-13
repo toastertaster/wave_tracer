@@ -181,7 +181,7 @@ The GPU renders scenes made of the following elements. Using any other element f
    * - Integrators
      - :doc:`../scenes/integrators/plt_path`, forward and backward, with beams (and free-space diffraction) or in ray-tracing mode; :doc:`../scenes/integrators/plt_bdpt`, with beams (and its Fraunhofer free-space diffraction) or in ray-tracing mode. Their options (maximal depth, Russian roulette, MIS, direct sampling, FSD) apply.
    * - Sensors
-     - ``virtual_plane`` (coverage) sensors; ``perspective`` sensors, scalar or polarimetric (Stokes parameters), with backward ``plt_path`` or ``plt_bdpt``. Any response function (monochromatic, RGB, XYZ, multichannel; up to 4 channels), and reconstruction filters of a limited radius. Sensors must source isotropic beams.
+     - ``virtual_plane`` (coverage) sensors; ``virtual_volume`` sensors (three-dimensional films of fluence), with forward ``plt_path``; ``perspective`` sensors, scalar or polarimetric (Stokes parameters), with backward ``plt_path`` or ``plt_bdpt``. Any response function (monochromatic, RGB, XYZ, multichannel; up to 4 channels), and reconstruction filters of a limited radius. Sensors must source isotropic beams. Films do not record sample statistics on the GPU.
    * - Emitters
      - ``point``, ``spot``, ``directional``, and ``area`` emitters of a constant radiance. Any emission spectra.
    * - BSDFs

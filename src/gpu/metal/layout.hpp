@@ -36,7 +36,8 @@
     X(compute_kernel::tri_shading) X(compute_kernel::edge) X(compute_kernel::tri_uv) \
     X(compute_kernel::bitmap) X(compute_kernel::texture) X(compute_kernel::material_shading) \
     X(compute_kernel::material) X(compute_kernel::emitter) X(compute_kernel::emission) \
-    X(compute_kernel::sensor_desc) X(compute_kernel::film_desc) X(compute_kernel::spectral_sample) \
+    X(compute_kernel::volume_layer) X(compute_kernel::sensor_desc) X(compute_kernel::film_desc) \
+    X(compute_kernel::spectral_sample) \
     X(compute_kernel::plt_scene) X(compute_kernel::aperture_entry) X(compute_kernel::fraunhofer::fsd_edge) \
     X(compute_kernel::traversal_t) X(compute_kernel::path_state_t<false>) X(compute_kernel::path_state_t<true>) \
     X(compute_kernel::bdpt_vertex<false>) X(compute_kernel::bdpt_vertex<true>) \

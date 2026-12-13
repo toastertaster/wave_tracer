@@ -260,11 +260,25 @@ WT_GPU_CONSTANT constexpr u32 sensor_perspective = 1;
 /** @brief `remote_sensing::telescope_t`: see `telescope_desc` (backward plt_path only). */
 WT_GPU_CONSTANT constexpr u32 sensor_telescope = 2;
 #endif
+/** @brief `sensor::virtual_volume_sensor_t` (forward plt_path only). */
+WT_GPU_CONSTANT constexpr u32 sensor_virtual_volume = 3;
+
+/**
+ * @brief A layer of a virtual volume sensor's cells (`virtual_volume_sensor_t::layer_t`): its z range, in metres
+ *        relative to the box's minimum, and one over the film's total elements times the volume of a cell of the
+ *        layer (1/m³).
+ */
+struct volume_layer {
+    real z0, z1;
+    real recp_norm;
+};
 
 /**
  * @brief A `sensor::virtual_plane_sensor_t` (`type` sensor_virtual_plane), or
  *        a `sensor::perspective_t` (sensor_perspective; not for forward plt_path),
- *        or a telescope (sensor_telescope, described by `plt_scene::telescope`).
+ *        or a telescope (sensor_telescope, described by `plt_scene::telescope`),
+ *        or a `sensor::virtual_volume_sensor_t` (sensor_virtual_volume; its
+ *        layers in `plt_scene::volume_layers`, one per film depth slice).
  *        The beams it sources depend on the wavenumber: see `spectral_sample`.
  */
 struct sensor_desc {
@@ -294,18 +308,24 @@ struct sensor_desc {
      */
     real recp_sa_scale;
     real near_clip;             // `near_clip()`: rays start this far along
+
+    // virtual volume
+    vec3 box_min, box_max;      // the box's corners
+    vec2 cell_extent;           // metres, in x and y
+    vec2 recp_cell_extent;
 };
 
 /** @brief Largest supported film reconstruction filter radius, in elements. */
 WT_GPU_CONSTANT constexpr i32 max_rf_radius = 8;
 
 /**
- * @brief A `sensor::film_t` (2D, scalar or polarimetric). Elements are accumulated by the
- *        backend. The sensor's response depends on the wavenumber: see
- *        `spectral_sample`.
+ * @brief A `sensor::film_t` (2D, scalar or polarimetric; or 3D and scalar, of a virtual volume sensor). Elements are
+ *        accumulated by the backend, element (x,y,z) component c at `((z*height + y)*width + x)*components + c`. The
+ *        sensor's response depends on the wavenumber: see `spectral_sample`.
  */
 struct film_desc {
     u32 width, height;
+    u32 depth;                  // 1 for a 2D film
     u32 components;
     /**
      * @brief Elements' components are Stokes parameters vectors (4 values)
@@ -314,6 +334,9 @@ struct film_desc {
     u32 polarimetric;
     i32 rf_radius;              // Gaussian reconstruction filter radius, in elements
     real rf_sigma;              // ... and standard deviation
+
+    /** @brief The film's elements: a forward pass traces as many paths per sample. */
+    WT_GPU_FN u64 elements() const { return u64(width)*height*depth; }
 };
 
 /** @brief The sensor's response of each film component (`response_t::f`) at a wavenumber. */
@@ -550,6 +573,8 @@ struct plt_scene {
     // a telescope sensor (sensor_telescope), or null
     const WT_GPU_GLOBAL telescope_desc* telescope;
 #endif
+    // a virtual volume sensor's layers (sensor_virtual_volume; `film.depth` of them), or null
+    const WT_GPU_GLOBAL volume_layer* volume_layers;
 
     sensor_desc sensor;
     film_desc film;

@@ -529,6 +529,7 @@ Beams therefore slow down with:
   Paths whose queries find more than 64 triangles or edges are also traced again, with the memory they need, the heaviest by the CPU (see `Re-traced paths on the CPU`_): before the CPU took those, this render took 22.3 s.
 * **Wide beams.** A sensor's beams spread with the size of its elements, so coarse films trace wide beams. The test ``box`` scene renders 262 K paths in 81 ms at 256×256 with 4 samples per pixel, but in 391 ms at 64×64 with 64 samples per pixel.
 * **plt_bdpt's connections**, between every vertex of the sensor subpath and every vertex of the emitter subpath, each evaluating its beams' interactions and a shadow ray.
+* **Diffraction into a virtual volume.** A segment that follows a free-space diffraction evaluates the diffraction at every cell it crosses, each with shadow rays. A ``virtual_volume`` of 32×32×4 cells over the test ``coverage`` scene renders about 3 M paths/s on the M4 with free-space diffraction, against 7.8 M for a ``virtual_plane`` of as many elements, and 13 M without (the plane: 12 M).
 
 In ray-tracing mode, none of this applies, and renders take milliseconds to a few seconds.
 

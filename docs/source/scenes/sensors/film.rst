@@ -27,7 +27,7 @@ Sample statistics
 ---------------------------
 
 With ``statistics`` set, the film records, besides the sum of each element's samples, the number of samples and the sum of the squares of the samples, from which the Monte Carlo variance of each element's developed value follows.
-Statistics are recorded for films written by direct splats, i.e. by forward transport (``plt_path`` with ``direction="forward"``), on the CPU; other integrators fail to render with them, and so does GPU rendering.
+Statistics are recorded for films written by direct splats, i.e. by forward transport (``plt_path`` with ``direction="forward"``), on the CPU; other integrators fail to render with them, and so does GPU rendering (of any sensor, ``virtual_volume`` included).
 Without ``statistics``, nothing is recorded and rendering is unchanged.
 
 .. code-block:: xml
