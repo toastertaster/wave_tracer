@@ -362,8 +362,28 @@ inline void write_out_films(
         const std::string& scene_name,
         const wt::scene::developed_scalar_film_pair_t<3>& films,
         std::size_t spe_written) {
-    // TODO
-    throw std::runtime_error("not implemented!");
+    // write out each z slice as a two-dimensional film
+    const auto slice = [](const wt::sensor::developed_scalar_film_t<3>& film, std::uint32_t z) {
+        auto out = wt::bitmap::bitmap2d_t<float>::create(film.width(), film.height(),
+                                                         film.pixel_layout());
+        const auto slice_elements = std::size_t(film.width()) * film.height() * film.components();
+        std::copy(film.data() + z*slice_elements, film.data() + (z+1)*slice_elements, out.data());
+        return out;
+    };
+
+    for (std::uint32_t z=0; z<films.developed->depth(); ++z) {
+        const auto suffix = "_z" + std::to_string(z);
+        write_out_2d(ctx, output_dir, sensor, sensor_name + suffix, scene_name,
+                     slice(*films.developed, z), spe_written,
+                     wt::bitmap::colour_encoding_type_e::linear,
+                     false);
+        if (films.developed_tonemapped) {
+            write_out_2d(ctx, output_dir, sensor, sensor_name + "_tonemapped" + suffix,
+                         scene_name, slice(*films.developed_tonemapped, z), spe_written,
+                         films.tonemapped_film_colour_encoding,
+                         true);
+        }
+    }
 }
 // 1D polarimetric films
 inline void write_out_films(

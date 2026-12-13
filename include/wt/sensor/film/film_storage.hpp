@@ -93,6 +93,20 @@ public:
      */
     [[nodiscard]] virtual developed_polarimetric_film_t<2> develop_stokes_d2(
             const std::size_t samples_per_element) const = 0;
+
+    /**
+     * @brief Develops the film (no tonemapping). For three-dimensional scalar films.
+     * @param samples_per_elements samples per element written (used for scale factor for light images)
+     */
+    [[nodiscard]] virtual developed_scalar_film_t<3> develop_lin_d3(
+            const std::size_t samples_per_element) const = 0;
+
+    /**
+     * @brief Develops the film. For three-dimensional scalar films.
+     * @param samples_per_elements samples per element written (used for scale factor for light images)
+     */
+    [[nodiscard]] virtual developed_scalar_film_t<3> develop_d3(
+            const std::size_t samples_per_element) const = 0;
 };
 
 /**
@@ -467,6 +481,27 @@ public:
                 image = (*sensor_tonemap)(image);
         }
         return ret;
+    }
+
+    [[nodiscard]] developed_scalar_film_t<3> develop_lin_d3(
+            const std::size_t samples_per_element) const override {
+        if constexpr (Dims==3 && !polarimetric)
+            return develop(samples_per_element > 0 ? f_t(1)/samples_per_element : 0);
+
+        throw std::runtime_error("(film storage) develop_lin_d3() called with incompatible film");
+    }
+
+    [[nodiscard]] developed_scalar_film_t<3> develop_d3(
+            const std::size_t samples_per_element) const override {
+        if constexpr (Dims==3 && !polarimetric) {
+            auto ret = develop(samples_per_element > 0 ? f_t(1)/samples_per_element : 0);
+            // apply tonemapping operator
+            if (sensor_tonemap)
+                return (*sensor_tonemap)(ret);
+            return ret;
+        }
+
+        throw std::runtime_error("(film storage) develop_d3() called with incompatible film");
     }
 
 private:

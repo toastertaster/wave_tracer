@@ -103,7 +103,21 @@ std::pair<std::string, sensor_render_result_t> develop_sensor(
     sensor_render_result_t::developed_films_t developed_films;
     const auto tonemapped_film_colour_encoding = film_storage->get_colour_encoding_of_developed_tonemapped_film();
 
-    if (film_storage->is_polarimetric()) {
+    if (film_storage->dimensions_count()==3) {
+        if (film_storage->is_polarimetric())
+            throw std::runtime_error("(scene_renderer) three-dimensional polarimetric films are not supported");
+        // develop three-dimensional scalar films
+        developed_films = developed_scalar_film_pair_t<3>{
+            .developed_tonemapped = film_storage->get_tonemap() ?
+                std::make_unique<sensor::developed_scalar_film_t<3>>(
+                    film_storage->develop_d3(spe_completed)) :
+                nullptr,
+            .tonemapped_film_colour_encoding = tonemapped_film_colour_encoding,
+            .developed =
+                std::make_unique<sensor::developed_scalar_film_t<3>>(
+                    film_storage->develop_lin_d3(spe_completed)),
+        };
+    } else if (film_storage->is_polarimetric()) {
         // develop polarimetric films - 4 component Stokes parameters per channel as pixel type
         developed_films = developed_polarimetric_film_pair_t{
             .developed_tonemapped = film_storage->get_tonemap() ?
@@ -131,7 +145,9 @@ std::pair<std::string, sensor_render_result_t> develop_sensor(
     logger::cout(verbosity_e::info)
         << "(scene_renderer) developed film for <" << sensor->get_id() << ">: "
         << (film_storage->is_polarimetric() ? "polarimetric (Stokes) " : "")
-        << film_storage->film_size().x << "×" << film_storage->film_size().y << " @ " << spe_completed << "spp" << '\n';
+        << film_storage->film_size().x << "×" << film_storage->film_size().y
+        << (film_storage->dimensions_count()==3 ? "×" + std::to_string(film_storage->film_size().z) : std::string{})
+        << " @ " << spe_completed << "spp" << '\n';
 
     return std::make_pair(
         sensor->get_id(), 

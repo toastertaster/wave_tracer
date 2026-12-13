@@ -167,13 +167,13 @@ public:
     /**
      * @brief Applies the tonemapping operator to a bitmap. ``bmp`` must be a single channel or RGB image, with its components implicitly convertible to ``f_t`` floating points.
      */
-    template <FloatingPoint Fp>
-    [[nodiscard]] inline auto operator()(const bitmap::bitmap_t<Fp>& bmp) const {
+    template <FloatingPoint Fp, std::size_t Dims>
+    [[nodiscard]] inline auto operator()(const bitmap::bitmap_t<Fp, Dims>& bmp) const {
         const auto chnls = bmp.components();
         if (chnls!=1 && chnls!=3)
             throw std::runtime_error("(tonemap_t) invalid bitmap input to tonemapping operator");
 
-        auto out = bitmap::bitmap_t<Fp>::create(bmp.width(), bmp.height(), bitmap::pixel_layout_e::RGB);
+        auto out = bitmap::bitmap_t<Fp, Dims>::create(bmp.dimensions(), bitmap::pixel_layout_e::RGB);
         for (auto p=0ul; p<bmp.total_pixels(); ++p) {
             const vec3_t rgb = chnls==1 ?
                 (*this)(bmp.data()[p]) :

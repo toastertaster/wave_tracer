@@ -182,14 +182,20 @@ public:
      * @brief Total number of sensor elements (e.g., pixels), per dimension. Returns 1 for unused dimensions.
      */
     [[nodiscard]] vec3u32_t resolution() const noexcept override {
-        return vec3u32_t{ sensor_film.elements(), 1 };
+        auto res = vec3u32_t{ 1 };
+        for (auto d=0ul;d<Dims;++d)
+            res[d] = sensor_film.elements()[d];
+        return res;
     }
     
     /**
      * @brief Total number of parallel blocks available for rendering.
      */
     [[nodiscard]] std::size_t total_sensor_blocks() const noexcept override {
-        return std::size_t(block_counts.x)*block_counts.y;
+        std::size_t blocks = 1;
+        for (auto d=0ul;d<Dims;++d)
+            blocks *= block_counts[d];
+        return blocks;
     }
     
     /**
@@ -204,7 +210,7 @@ public:
             const auto xy_id = block_id % blocksxy;
 
             const auto xy = detail::spiral2d(xy_id, vec2u32_t{ block_counts });
-            const auto z = block_id / block_counts.x;
+            const auto z = std::uint32_t(block_id / blocksxy);
 
             return sensor_film.acquire_film_block(vec3u32_t{ xy,z } * block_size,
                                                   storage->get_write_flags());

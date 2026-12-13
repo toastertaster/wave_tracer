@@ -99,7 +99,7 @@ struct padded_block_t {
         return (*this)(idx.x,idx.y,c);
     }
     inline auto& operator()(const vec3u32_t& idx,
-                            std::uint32_t c) noexcept requires(Dims==3) {
+                            std::uint8_t c) noexcept requires(Dims==3) {
         return (*this)(idx.x,idx.y,idx.z,c);
     }
     inline const auto& operator()(const vec3u32_t& idx,
