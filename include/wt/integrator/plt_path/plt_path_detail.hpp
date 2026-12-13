@@ -522,21 +522,86 @@ inline void sensing(
 
     if (const auto* virtual_sensor = dynamic_cast<const sensor::virtual_coverage_sensor_t*>(data.ctx.sensor); virtual_sensor) {
         // virtual sensor: it is connectible but has no associated geometry
-        // check if we intersect the sensor
+        // integrate the beam segment over the sensor; a segment may deposit into many sensor elements
         auto max_distance = beam_propagation_distance - 
                             m::max<length_t>(0*u::m,m::dot(beam.dir(), origin_wp-beam.origin()));
-        auto direct_connect = virtual_sensor->Si(beam, { 0*u::m, max_distance });
-        if (direct_connect) {
-            const auto& sensor_element_sample = direct_connect->element;
-            const auto sL = beam::integrate_beams(direct_connect->beam, beam);
 
-            // TODO: MIS + spectral MIS
-            auto mis = recp_spectral_pd;
+        // TODO: MIS + spectral MIS
+        const wavenumber_t mis = recp_spectral_pd;
 
-            const auto L = sL * mis;
-            splat_forward(data.ctx, sensor_element_sample, L, k);
-        }
+        struct splat_visitor_t final : sensor::virtual_coverage_sensor_t::deposit_visitor_t {
+            const integrator_context_t& ctx;
+            const wavenumber_t mis, k;
+
+            splat_visitor_t(const integrator_context_t& ctx, wavenumber_t mis, wavenumber_t k) noexcept
+                : ctx(ctx), mis(mis), k(k) {}
+
+            void operator()(const sensor::sensor_element_sample_t& element,
+                            const spectral_radiant_flux_stokes_t& sL) noexcept override {
+                const auto L = sL * mis;
+                splat_forward(ctx, element, L, k);
+            }
+        } visitor{ data.ctx, mis, k };
+
+        virtual_sensor->integrate(beam, { 0*u::m, max_distance }, visitor);
     }
+}
+
+// evaluates the free-space diffraction pending from the previous interaction, at the start of the next
+// interaction region (interaction_wp)
+template <beam::Beam BeamType>
+inline void evaluate_pending_fsd(
+        path_walk_data_t<BeamType>& data,
+        const pqvec3_t& origin_wp,
+        const pqvec3_t& interaction_wp) noexcept {
+    if (!data.fsd_bsdf)
+        return;
+
+    // TODO: polarization
+
+    const auto& prev_cone = data.prev_vert_beam->get_envelope();
+    const auto fsd = do_fsd(
+            *data.ctx.ads,
+            prev_cone, data.prev_vert_geo, interaction_wp,
+            *data.fsd_bsdf, data.beam.k());
+    data.fsd_bsdf = {};
+
+    const auto f = (std::norm(fsd.first) + std::norm(fsd.second)) / 2;
+    assert(m::isfinite(f) && f>=0);
+
+    if (data.sampled_fsd)
+        data.beam *= f;
+    else {
+        data.prev_vert_beam->transform_region_interaction(origin_wp, m::length(origin_wp-prev_cone.o()), data.beam.dir(), f);
+        data.beam += *data.prev_vert_beam;
+    }
+}
+
+// sensing (forward transport) of a beam that leaves the scene without further interactions: its remaining
+// propagation, to infinity, is integrated over a virtual sensor
+template <beam::Beam BeamType>
+inline void sensing_escaped(
+        path_walk_data_t<BeamType>& data,
+        const pqvec3_t& origin_wp,
+        const QuantityOf<inverse(isq::length)> auto& recp_spectral_pd,
+        const int depth) noexcept {
+    const auto* virtual_sensor = dynamic_cast<const sensor::virtual_coverage_sensor_t*>(data.ctx.sensor);
+    if (!virtual_sensor)
+        return;
+
+    if (data.fsd_bsdf) {
+        // free-space diffraction pending from the previous interaction: the next interaction region is where the
+        // beam's central ray leaves the sensor's bounds
+        const auto& ray = data.beam.get_envelope().ray();
+        const auto range = intersect::intersect_ray_aabb(ray, virtual_sensor->bounds());
+        if (range.empty() || !(range.max>zero) || !m::isfinite(range.max))
+            return;
+        evaluate_pending_fsd(data, origin_wp, ray.propagate(range.max));
+    }
+
+    sensing(data, origin_wp,
+            limits<length_t>::infinity(),
+            recp_spectral_pd, depth);
 }
 
 template <beam::Beam BeamType>
@@ -562,6 +627,11 @@ inline spectral_radiant_flux_stokes_t random_walk(
     if (intersection.record.empty()) {
         // no intersection found
         // TODO: infinite emitters, and MIS with infinite emitters
+
+        // sensing (forward transport)
+        if constexpr (BeamType::transport == transport_e::forward)
+            sensing_escaped(data, intersection.origin, recp_spectral_pd, depth);
+
         return L;
     }
 
@@ -588,26 +658,7 @@ inline spectral_radiant_flux_stokes_t random_walk(
     //
     // evaluate fsd from previous interaction
 
-    if (data.fsd_bsdf) {
-        // TODO: polarization
-
-        const auto& prev_cone = data.prev_vert_beam->get_envelope();
-        const auto fsd = do_fsd(
-                *data.ctx.ads,
-                prev_cone, data.prev_vert_geo, interaction_wp,
-                *data.fsd_bsdf, beam.k());
-        data.fsd_bsdf = {};
-
-        const auto f = (std::norm(fsd.first) + std::norm(fsd.second)) / 2;
-        assert(m::isfinite(f) && f>=0);
-
-        if (data.sampled_fsd)
-            data.beam *= f;
-        else {
-            data.prev_vert_beam->transform_region_interaction(origin_wp, m::length(origin_wp-prev_cone.o()), beam.dir(), f);
-            data.beam += *data.prev_vert_beam;
-        }
-    }
+    evaluate_pending_fsd(data, origin_wp, interaction_wp);
 
 
     //
