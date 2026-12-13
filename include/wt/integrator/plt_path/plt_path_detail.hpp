@@ -509,22 +509,95 @@ inline void nee_forward(
     }
 }
 
+// free-space diffraction pending from the previous interaction: its intensity depends on the point it is evaluated
+// at (see `do_fsd()`)
+template <beam::Beam BeamType>
+struct pending_fsd_t {
+    std::unique_ptr<free_space_diffraction_t> fsd_bsdf;
+    elliptic_cone_t prev_cone;
+    vertex_geo_variant_t prev_geo;
+
+    // the beam that propagates without the diffraction (none when the interaction sampled the diffraction)
+    std::optional<BeamType> base;
+    // the beam the diffraction intensity scales
+    BeamType diffracted;
+
+    // the diffraction intensity at world position dst
+    [[nodiscard]] inline f_t intensity(const ads::ads_t& ads,
+                                       const pqvec3_t& dst,
+                                       const wavenumber_t k) const noexcept {
+        // TODO: polarization
+        const auto fsd = do_fsd(ads, prev_cone, prev_geo, dst, *fsd_bsdf, k);
+        const auto f = (std::norm(fsd.first) + std::norm(fsd.second)) / 2;
+        assert(m::isfinite(f) && f>=0);
+        return f;
+    }
+};
+
+// takes the free-space diffraction pending from the previous interaction, if any; leaves data.beam as it is
+template <beam::Beam BeamType>
+inline std::optional<pending_fsd_t<BeamType>> take_pending_fsd(
+        path_walk_data_t<BeamType>& data,
+        const pqvec3_t& origin_wp) noexcept {
+    if (!data.fsd_bsdf)
+        return std::nullopt;
+
+    const auto& prev_cone = data.prev_vert_beam->get_envelope();
+    if (data.sampled_fsd) {
+        return pending_fsd_t<BeamType>{
+            .fsd_bsdf = std::move(data.fsd_bsdf),
+            .prev_cone = prev_cone,
+            .prev_geo = data.prev_vert_geo,
+            .diffracted = data.beam,
+        };
+    }
+
+    // a scattered beam was sampled: the diffraction propagates the incident beam along the scattered beam
+    auto diffracted = *data.prev_vert_beam;
+    diffracted.transform_region_interaction(origin_wp, m::length(origin_wp-prev_cone.o()), data.beam.dir(), 1);
+    return pending_fsd_t<BeamType>{
+        .fsd_bsdf = std::move(data.fsd_bsdf),
+        .prev_cone = prev_cone,
+        .prev_geo = data.prev_vert_geo,
+        .base = data.beam,
+        .diffracted = std::move(diffracted),
+    };
+}
+
+// applies the pending free-space diffraction to data.beam, evaluated at the start of the next interaction region
+// (interaction_wp): the beam that continues the path
+template <beam::Beam BeamType>
+inline void apply_pending_fsd(
+        path_walk_data_t<BeamType>& data,
+        const pending_fsd_t<BeamType>& pending,
+        const pqvec3_t& interaction_wp) noexcept {
+    const auto f = pending.intensity(*data.ctx.ads, interaction_wp, data.beam.k());
+
+    if (!pending.base)
+        data.beam *= f;
+    else {
+        auto diffracted = pending.diffracted;
+        diffracted *= f;
+        data.beam += diffracted;
+    }
+}
+
 // connections to sensor (forward transport)
+// with free-space diffraction pending from the previous interaction, the diffracted beam deposits the diffraction
+// intensity at each deposit's position
 template <beam::Beam BeamType>
 inline void sensing(
         path_walk_data_t<BeamType>& data,
         const pqvec3_t& origin_wp,
         const Length auto& beam_propagation_distance,
         const QuantityOf<inverse(isq::length)> auto& recp_spectral_pd,
-        const int depth) noexcept {
-    auto& beam = data.beam;
-    const auto& k = beam.k();
+        const int depth,
+        const pending_fsd_t<BeamType>* pending = nullptr) noexcept {
+    const auto& k = data.beam.k();
 
     if (const auto* virtual_sensor = dynamic_cast<const sensor::virtual_coverage_sensor_t*>(data.ctx.sensor); virtual_sensor) {
         // virtual sensor: it is connectible but has no associated geometry
         // integrate the beam segment over the sensor; a segment may deposit into many sensor elements
-        auto max_distance = beam_propagation_distance - 
-                            m::max<length_t>(0*u::m,m::dot(beam.dir(), origin_wp-beam.origin()));
 
         // TODO: MIS + spectral MIS
         const wavenumber_t mis = recp_spectral_pd;
@@ -532,48 +605,40 @@ inline void sensing(
         struct splat_visitor_t final : sensor::virtual_coverage_sensor_t::deposit_visitor_t {
             const integrator_context_t& ctx;
             const wavenumber_t mis, k;
+            const pending_fsd_t<BeamType>* fsd;
 
-            splat_visitor_t(const integrator_context_t& ctx, wavenumber_t mis, wavenumber_t k) noexcept
-                : ctx(ctx), mis(mis), k(k) {}
+            splat_visitor_t(const integrator_context_t& ctx, wavenumber_t mis, wavenumber_t k,
+                            const pending_fsd_t<BeamType>* fsd) noexcept
+                : ctx(ctx), mis(mis), k(k), fsd(fsd) {}
 
             void operator()(const sensor::sensor_element_sample_t& element,
-                            const spectral_radiant_flux_stokes_t& sL) noexcept override {
-                const auto L = sL * mis;
+                            const spectral_radiant_flux_stokes_t& sL,
+                            const pqvec3_t& wp) noexcept override {
+                auto L = sL * mis;
+                if (fsd) {
+                    const auto f = fsd->intensity(*ctx.ads, wp, k);
+                    if (f==0)
+                        return;
+                    L *= f;
+                }
                 splat_forward(ctx, element, L, k);
             }
-        } visitor{ data.ctx, mis, k };
+        };
 
-        virtual_sensor->integrate(beam, { 0*u::m, max_distance }, visitor);
-    }
-}
+        const auto integrate = [&](const BeamType& beam, const pending_fsd_t<BeamType>* fsd) {
+            const auto max_distance = beam_propagation_distance -
+                                      m::max<length_t>(0*u::m,m::dot(beam.dir(), origin_wp-beam.origin()));
+            auto visitor = splat_visitor_t{ data.ctx, mis, k, fsd };
+            virtual_sensor->integrate(beam, { 0*u::m, max_distance }, visitor);
+        };
 
-// evaluates the free-space diffraction pending from the previous interaction, at the start of the next
-// interaction region (interaction_wp)
-template <beam::Beam BeamType>
-inline void evaluate_pending_fsd(
-        path_walk_data_t<BeamType>& data,
-        const pqvec3_t& origin_wp,
-        const pqvec3_t& interaction_wp) noexcept {
-    if (!data.fsd_bsdf)
-        return;
-
-    // TODO: polarization
-
-    const auto& prev_cone = data.prev_vert_beam->get_envelope();
-    const auto fsd = do_fsd(
-            *data.ctx.ads,
-            prev_cone, data.prev_vert_geo, interaction_wp,
-            *data.fsd_bsdf, data.beam.k());
-    data.fsd_bsdf = {};
-
-    const auto f = (std::norm(fsd.first) + std::norm(fsd.second)) / 2;
-    assert(m::isfinite(f) && f>=0);
-
-    if (data.sampled_fsd)
-        data.beam *= f;
-    else {
-        data.prev_vert_beam->transform_region_interaction(origin_wp, m::length(origin_wp-prev_cone.o()), data.beam.dir(), f);
-        data.beam += *data.prev_vert_beam;
+        if (!pending)
+            integrate(data.beam, nullptr);
+        else {
+            if (pending->base)
+                integrate(*pending->base, nullptr);
+            integrate(pending->diffracted, pending);
+        }
     }
 }
 
@@ -585,23 +650,11 @@ inline void sensing_escaped(
         const pqvec3_t& origin_wp,
         const QuantityOf<inverse(isq::length)> auto& recp_spectral_pd,
         const int depth) noexcept {
-    const auto* virtual_sensor = dynamic_cast<const sensor::virtual_coverage_sensor_t*>(data.ctx.sensor);
-    if (!virtual_sensor)
-        return;
-
-    if (data.fsd_bsdf) {
-        // free-space diffraction pending from the previous interaction: the next interaction region is where the
-        // beam's central ray leaves the sensor's bounds
-        const auto& ray = data.beam.get_envelope().ray();
-        const auto range = intersect::intersect_ray_aabb(ray, virtual_sensor->bounds());
-        if (range.empty() || !(range.max>zero) || !m::isfinite(range.max))
-            return;
-        evaluate_pending_fsd(data, origin_wp, ray.propagate(range.max));
-    }
-
+    const auto pending = take_pending_fsd(data, origin_wp);
     sensing(data, origin_wp,
             limits<length_t>::infinity(),
-            recp_spectral_pd, depth);
+            recp_spectral_pd, depth,
+            pending ? &*pending : nullptr);
 }
 
 template <beam::Beam BeamType>
@@ -658,7 +711,9 @@ inline spectral_radiant_flux_stokes_t random_walk(
     //
     // evaluate fsd from previous interaction
 
-    evaluate_pending_fsd(data, origin_wp, interaction_wp);
+    const auto pending_fsd = take_pending_fsd(data, origin_wp);
+    if (pending_fsd)
+        apply_pending_fsd(data, *pending_fsd, interaction_wp);
 
 
     //
@@ -770,7 +825,8 @@ inline spectral_radiant_flux_stokes_t random_walk(
     if constexpr (BeamType::transport == transport_e::forward)
         sensing(data, origin_wp,
                 interaction_region_end,
-                recp_spectral_pd, depth);
+                recp_spectral_pd, depth,
+                pending_fsd ? &*pending_fsd : nullptr);
 
 
     //

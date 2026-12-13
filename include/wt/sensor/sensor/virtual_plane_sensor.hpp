@@ -132,16 +132,6 @@ public:
     }
 
     /**
-     * @brief World-space bounding box of the sensor plane.
-     */
-    [[nodiscard]] inline aabb_t bounds() const noexcept override {
-        const auto& o = sensor_origin;
-        const auto x = extent().x * frame().t;
-        const auto y = extent().y * frame().b;
-        return aabb_t{ o } | (o + x) | (o + y) | (o + x + y);
-    }
-
-    /**
      * @brief Returns the sensor physical area.
      */
     [[nodiscard]] inline auto sensor_area() const noexcept { return m::prod(extent()); }

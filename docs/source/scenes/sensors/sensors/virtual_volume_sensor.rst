@@ -12,6 +12,7 @@ The layers divide the box's z extent uniformly, or are given explicitly with the
 Layers may be separated by gaps, which are not recorded.
 
 The reading is a track-length estimate: every beam segment deposits, into each cell its central ray crosses, the beam's power times the length of the ray inside the cell, per cell volume.
+A segment that follows a free-space diffraction (``FSD`` of ``plt_path``) deposits the diffracted intensity evaluated at the midpoint of the ray's track through each cell, so that a cell's reading depends on the field in the cell only.
 No reconstruction filter is applied.
 Only forward transport (``plt_path`` with ``direction="forward"``) writes to this sensor; GPU rendering does not support it.
 Forward transport traces ``samples`` × (number of cells) paths in total.

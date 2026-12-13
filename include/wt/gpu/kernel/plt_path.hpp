@@ -1527,18 +1527,26 @@ WT_GPU_FN bool interact(const WT_GPU_THREAD plt_scene& scene,
     const vec3 interaction_wp = origin_wp + dist_to_interaction*b.dir();
 
     //
-    // evaluate fsd from previous interaction
+    // evaluate fsd from previous interaction (take_pending_fsd, apply_pending_fsd), at the start of the next
+    // interaction region: the beam that continues the path.
 
-    if (p.fsd!=0) {
-        const cone prev_cone = p.prev_beam.envelope;
+    const bool pending_fsd = p.fsd!=0;
+    const cone prev_cone = p.prev_beam.envelope;
+    // the power of the beam that propagates without the diffraction, and of the beam the diffraction intensity scales
+    real pending_base_s0 = 0, pending_diffracted_s0 = 0;
+    if (pending_fsd) {
         const real f = do_fsd(scene, geometry, k, prev_cone, p.prev_geo, interaction_wp,
                               scratch.aperture, p.aperture_size, status).intensity();
         p.fsd = 0;
 
-        if (p.sampled_fsd!=0)
+        if (p.sampled_fsd!=0) {
+            pending_diffracted_s0 = b.S.s0;
             b.scale(f);
-        else {
-            p.prev_beam.transform_region_interaction(origin_wp, length(origin_wp-prev_cone.r.o), b.dir(), f);
+        } else {
+            pending_base_s0 = b.S.s0;
+            p.prev_beam.transform_region_interaction(origin_wp, length(origin_wp-prev_cone.r.o), b.dir(), real(1));
+            pending_diffracted_s0 = p.prev_beam.S.s0;
+            p.prev_beam.scale(f);
             b.add(p.prev_beam, backward);
         }
     }
@@ -1557,6 +1565,26 @@ WT_GPU_FN bool interact(const WT_GPU_THREAD plt_scene& scene,
 
     // distance to interaction region end, or triangle intersection
     const real interaction_region_end = has_surface ? primary.dist : dist_to_interaction;
+
+    // sensing (forward: connection to the virtual sensor), up to the interaction: where the segment crosses the
+    // sensor, and the power it deposits there; diffraction pending from the previous interaction deposits its
+    // intensity at the crossing (evaluated here, before this interaction's aperture replaces the previous one)
+    sensor_hit_t sensed = { { 0,0,0 }, 0, 0, { 0,0 }, false };
+    real sensed_s0 = 0;
+    if (!backward) {
+        const real max_distance = interaction_region_end -
+                                  max(real(0), dot(b.dir(), origin_wp - b.origin()));
+        sensed = virtual_plane_hit(scene.sensor, b, range{ 0, max_distance });
+        if (sensed.hit) {
+            if (!pending_fsd)
+                sensed_s0 = b.S.s0;
+            else {
+                const real f = do_fsd(scene, geometry, k, prev_cone, p.prev_geo, sensed.p,
+                                      scratch.aperture, p.aperture_size, status).intensity();
+                sensed_s0 = pending_base_s0 + pending_diffracted_s0 * f;
+            }
+        }
+    }
 
     // the surface intersection, its material, and its emitter
     surface s;
@@ -1613,14 +1641,9 @@ WT_GPU_FN bool interact(const WT_GPU_THREAD plt_scene& scene,
     //
     // sensing (forward: connection to the virtual sensor), up to the interaction
 
-    if (!backward) {
-        const real max_distance = interaction_region_end -
-                                  max(real(0), dot(b.dir(), origin_wp - b.origin()));
-        const sensor_hit_t sensed = virtual_plane_hit(scene.sensor, b, range{ 0, max_distance });
-        if (sensed.hit && b.S.s0>real(0))
-            p.splat(scene.film, spec.response, film, sensed.ex, sensed.ey, sensed.offset,
-                    b.S.s0 * p.flux * scene.sensor.importance);
-    }
+    if (sensed.hit && sensed_s0>real(0))
+        p.splat(scene.film, spec.response, film, sensed.ex, sensed.ey, sensed.offset,
+                sensed_s0 * p.flux * scene.sensor.importance);
 
     // the path ends after max_depth vertices: a further interaction contributes nothing
     if (p.depth>=opts.max_depth)

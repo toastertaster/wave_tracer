@@ -111,11 +111,6 @@ public:
     }
 
     /**
-     * @brief World-space bounding box of the sensor.
-     */
-    [[nodiscard]] inline aabb_t bounds() const noexcept override { return box; }
-
-    /**
      * @brief Total number of sensor elements (cells), per dimension.
      */
     [[nodiscard]] inline vec3u32_t sensor_elements() const noexcept override {
