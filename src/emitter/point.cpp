@@ -65,6 +65,7 @@ scene::element::info_t emitter::point_t::description() const {
     return info_for_scene_element(*this, "point", {
         { "position", attributes::make_vector(position) },
         { "radiant intensity", attributes::make_element(spectrum.get()) },
+        { "intensity scale", attributes::make_scalar(intensity_scale) },
             { "power", attributes::make_scalar(this->power(range_t<wavenumber_t>::positive())) },
     });
 }

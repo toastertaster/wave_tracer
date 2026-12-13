@@ -174,8 +174,9 @@ public:
      */
     [[nodiscard]] inline std::unique_ptr<film_storage_handle_t> create_sensor_film(
             const wt_context_t &context,
-            sensor_write_flags_e flags) const noexcept override {
-        return film().create_film_storage(context, flags);
+            sensor_write_flags_e flags,
+            bool statistics = false) const override {
+        return film().create_film_storage(context, flags, statistics);
     }
     
     /**

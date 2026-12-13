@@ -78,6 +78,9 @@ private:
 
     const bvec_t flip = {};
 
+    // record per-element sample statistics of direct splats
+    bool record_statistics = false;
+
 private:
     /**
      * @brief The sensor's response given a sample
@@ -117,19 +120,22 @@ public:
      * 
      * @param rfilter_stddev standard deviation, in film elements, of Gaussian footprint for beam reconstruction
      * @param block_size     size of a block, in film elements
+     * @param statistics     record per-element sample statistics of direct splats (see `film_statistics_t`)
      */
     film_t(const wt::wt_context_t &context,
            const size_t& size,
            std::shared_ptr<response::response_t> response,
            f_t rfilter_stddev,
            const size_t& block_size,
-           bvec_t flip)
+           bvec_t flip,
+           bool statistics = false)
         : size(size),
           sensor_response(std::move(response)),
           block_size(block_size),
           rf_radius(std::uint32_t(m::ceil(rfilter_stddev * rfilter_stddev_to_radius) + f_t(.5))),
           rfilter(gaussian1d_t{ rfilter_stddev }),
-          flip(flip)
+          flip(flip),
+          record_statistics(statistics)
     {
         assert(rfilter_stddev>=0 && rf_radius>=0);
     }
@@ -151,17 +157,28 @@ public:
     }
 
     /**
+     * @brief Whether the film records per-element sample statistics of direct splats (the film's
+     *        ``statistics`` attribute).
+     */
+    [[nodiscard]] inline bool records_statistics() const noexcept { return record_statistics; }
+
+    /**
      * @brief Creates the sensor storage, that is used as a render target for rendering.
+     *        The storage records per-element sample statistics of its direct splats (see `film_statistics_t`)
+     *        if the film does (``statistics`` attribute) or ``statistics`` is set; throws if it does and ``flags``
+     *        are not direct splats only.
      */
     [[nodiscard]] inline std::unique_ptr<film_storage_handle_t> create_film_storage(
             const wt::wt_context_t &context,
-            sensor_write_flags_e flags) const noexcept {
+            sensor_write_flags_e flags,
+            bool statistics = false) const {
         const auto fill = film_sample_t{ .value=FilmSampleT{}, .weight=0 };
 
         return std::make_unique<film_storage_type>(
             context, size, flip,
             pixel_layout(), fill, flags,
-            sensor_response->get_tonemap()
+            sensor_response->get_tonemap(),
+            statistics || record_statistics
         );
     }
 
@@ -359,6 +376,7 @@ public:
             .type = typeid(*this).name(),
             .attribs = {
                 { "size", attributes::make_vector(size) },
+                { "statistics", attributes::make_scalar(record_statistics) },
                 { "sensor response", attributes::make_element(sensor_response.get()) }
             }
         };
@@ -379,6 +397,7 @@ public:
         std::shared_ptr<response::response_t> response;
         f_t rfilter_scale = 1;
         std::string flip = "";
+        bool statistics = false;
 
         try {
         for (auto& item : node.children_view()) {
@@ -395,6 +414,7 @@ public:
             else if (!scene::loader::load_scene_element(item, response, loader, context) &&
                      !scene::loader::read_attribute(item, "width", size[0]) &&
                      !scene::loader::read_attribute(item, "rfilter_scale", rfilter_scale) &&
+                     !scene::loader::read_attribute(item, "statistics", statistics) &&
                      !scene::loader::read_attribute(item, "flip", flip))
                 logger::cwarn()
                     << loader->node_description(item)
@@ -426,7 +446,8 @@ public:
             std::move(response),
             rfilter_stddev * rfilter_scale,
             size_t{ context.renderer_block_size },
-            bflip
+            bflip,
+            statistics
         };
     }
 };

@@ -107,6 +107,23 @@ A scene file describes the scene geometry, materials, and media. It also specifi
 
 ---------------------------
 
+Incremental rendering
+---------------------------
+
+``wt::scene::render_accumulators_t`` holds persistent render targets, one film per sensor.
+A ``scene_renderer_t`` given them in ``render_opts_t::accumulators`` adds ``render_opts_t::samples_per_element`` samples per element to them, and develops the films with all samples accumulated (as do intermediate captures).
+Between renders, the accumulators can be developed (with their films' sample statistics, if recorded), or reset.
+k renders of n samples per element accumulate the same estimate as one render of k·n samples per element.
+On a GPU, sample s of element e draws its random numbers from its index, and renders continue from the samples accumulated, so that, for sensors of a single wavelength, the increments trace the same paths as a single render.
+
+Point emitters can be moved (``wt::emitter::point_t::set_position``) and their radiant intensity scaled (``wt::emitter::point_t::set_intensity_scale``) between renders, without reloading the scene or rebuilding its acceleration structure: ``wt::scene_t::emitters_changed`` updates the emitter sampling, and ``render_accumulators_t::emitters_changed`` keeps or discards the samples accumulated before the change.
+
+.. doxygenclass:: wt::scene::render_accumulators_t
+   :members:
+   :undoc-members:
+
+---------------------------
+
 .. doxygenclass:: wt::scene::scene_element_t
    :members:
    :undoc-members:

@@ -38,6 +38,8 @@ class geometry_t;
 
 namespace scene {
 
+class render_accumulators_t;
+
 using time_point_t = std::chrono::steady_clock::time_point;
 using duration_t = std::chrono::steady_clock::duration;
 
@@ -73,6 +75,21 @@ struct render_opts_t {
      *         render uploads the ADS itself, once for all its sensors.
      */
     std::shared_ptr<const gpu::geometry_t> gpu_geometry;
+
+    /** @brief Record per-element sample statistics in every sensor's film (see `sensor::film_statistics_t`); films
+     *         whose ``statistics`` attribute is set record them regardless. Not supported by GPU rendering. When
+     *         rendering into `accumulators`, their options decide instead.
+     */
+    bool film_statistics = false;
+    /** @brief Samples per element to render for every sensor, rather than each sensor's requested samples per
+     *         element. Sensors that request 0 samples per element are skipped regardless.
+     */
+    std::optional<std::size_t> samples_per_element;
+    /** @brief Render into these persistent accumulators of the scene (see `render_accumulators_t`), adding the
+     *         samples rendered to those accumulated, rather than into films created for this render. The developed
+     *         results (also of intermediate captures) include all samples accumulated.
+     */
+    render_accumulators_t* accumulators = nullptr;
 };
 
 enum class rendering_state_t : std::uint8_t {

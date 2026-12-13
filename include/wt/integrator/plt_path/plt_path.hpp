@@ -51,6 +51,13 @@ public:
             sensor::sensor_write_flags_e::writes_block_splats;
     }
 
+    /**
+     * @brief Forward transport completes each path it traces as one sample of the film's direct splats.
+     */
+    [[nodiscard]] bool completes_direct_samples() const noexcept override {
+        return options.transport_direction == bsdf::transport_e::forward;
+    }
+
     void integrate(const integrator_context_t& ctx,
                    const sensor::block_handle_t& block,
                    const vec3u32_t& sensor_element,
