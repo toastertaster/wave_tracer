@@ -1479,8 +1479,8 @@ WT_GPU_FN bool trace_step(const WT_GPU_THREAD plt_scene& scene,
     if ((status & status_scratch_overflow) || !tr.hit)
         return false;
 
-    // the triangles around a ballistic intersection (diffusive traversals found theirs)
-    if (tr.ballistic && !b.is_ray() && !ray_trace) {
+    // the triangles around a ballistic intersection, for free-space diffraction (diffusive traversals found theirs)
+    if (tr.ballistic && !b.is_ray() && !ray_trace && opts.fsd!=0) {
         const real dist = tr.dist;
         const real zdist = b.envelope.axes(dist).x * 2;
         tri_sink sink = { scratch.tris, scratch.tri_capacity, 0 };
@@ -1567,7 +1567,7 @@ WT_GPU_FN bool interact(const WT_GPU_THREAD plt_scene& scene,
 
     // edges: of the triangles around a ballistic intersection, or of the diffusive intersection's
     u32 edge_count = 0;
-    if ((is_ballistic && !b.is_ray() && !ray_trace) || (!is_ballistic && opts.fsd!=0)) {
+    if (opts.fsd!=0 && ((is_ballistic && !b.is_ray() && !ray_trace) || !is_ballistic)) {
         if (!collect_edges(scene, scratch.tris, tr.tri_count, scratch.edges, scratch.edge_capacity, edge_count)) {
             status |= scratch_overflow(edge_count, scratch.edge_capacity);
             return false;

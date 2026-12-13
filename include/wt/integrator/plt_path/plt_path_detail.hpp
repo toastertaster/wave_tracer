@@ -703,7 +703,7 @@ inline spectral_radiant_flux_stokes_t random_walk(
 
 
     // for ballistic: find edges around intersection
-    if (is_ballistic && !beam.is_ray() && !traversal_opts.force_ray_tracing) {
+    if (is_ballistic && !beam.is_ray() && !traversal_opts.force_ray_tracing && traversal_opts.detect_edges) {
         const auto zdist = envelope.axes(dist_to_interaction).x * beam::beam_generic_t::major_axis_to_z_scale();
         const auto eintr = data.ctx.ads->intersect(envelope, pqrange_t<>{ dist_to_interaction - zdist/2, dist_to_interaction + zdist/2 });
         edges = &eintr.edges();
